@@ -1,0 +1,104 @@
+"""Command-line entry point. Preview and execution are separate commands."""
+
+import argparse
+import json
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+from . import execution
+from .config import configure
+from .demo import prepare
+from .pipeline import run
+
+
+def parser():
+    app = argparse.ArgumentParser(
+        prog="reelnester", description="Preview a media layout and apply a verified plan explicitly."
+    )
+    commands = app.add_subparsers(dest="command", required=True)
+    commands.add_parser("demo", help="build and verify a synthetic offline library").add_argument(
+        "--state", required=True, type=Path, help="new or empty output directory"
+    )
+    for name, description in (
+        ("scan", "persist one read-only recursive inventory"),
+        ("fetch", "freeze evidence for a saved inventory"),
+        ("dry-run", "calculate an offline preview from frozen evidence"),
+        ("verify", "check exported files and replay the preview offline"),
+        ("all", "scan, collect, preview, replay, project and re-scan"),
+    ):
+        cmd = commands.add_parser(name, help=description, description=description)
+        cmd.add_argument("--config", type=Path, help="TOML configuration file")
+        cmd.add_argument("--state", help="local output folder outside the media tree")
+        if name in ("scan", "fetch", "all", "verify"):
+            cmd.add_argument("--root", help="library root")
+        if name in ("scan", "all"):
+            cmd.add_argument("--baseline-scan", help="explicit previous inventory ID")
+        if name in ("fetch", "all"):
+            cmd.add_argument(
+                "--best-version",
+                default=None,
+                action="store_true",
+                help="probe verified versions and preserve one primary per cut or episode",
+            )
+            cmd.add_argument(
+                "--online", action="store_true", help="allow metadata lookups on cache miss"
+            )
+            cmd.add_argument(
+                "--web", default=None, action="store_true", help="include TVmaze/Cinemeta title searches"
+            )
+            cmd.add_argument(
+                "--probe",
+                default=None,
+                action="store_true",
+                help="probe local media headers with ffprobe",
+            )
+        if name in ("fetch", "dry-run"):
+            cmd.add_argument("--scan-id", help="select a specific saved inventory")
+        if name == "dry-run":
+            cmd.add_argument("--evidence-id", help="select a specific frozen evidence set")
+        if name == "verify":
+            cmd.add_argument("--live", action="store_true", help="also re-scan the configured source")
+    for name, description in (
+        ("preflight", "verify the live library and print an execution fingerprint"),
+        ("apply", "move media for one verified fingerprint"),
+        ("status", "inspect a library's execution journal"),
+        ("resume", "continue an interrupted forward operation or audit its result"),
+        ("rollback", "reverse the most recent operation or continue reversing it"),
+    ):
+        cmd = commands.add_parser(name, help=description, description=description)
+        cmd.add_argument("--config", type=Path, required=True, help="TOML configuration file")
+        if name == "apply":
+            cmd.add_argument("--fingerprint", required=True, help="full fingerprint from preflight")
+        if name in {"status", "resume", "rollback"}:
+            cmd.add_argument("--run-id", required=name != "status", help="journal run ID")
+    return app
+
+
+def main(argv=None):
+    args = vars(parser().parse_args(argv))
+    command = args.pop("command")
+    try:
+        if command == "demo":
+            result = run("all", prepare(args["state"]))
+        elif command in execution.ACTIONS:
+            result = execution.run(command, configure(args.pop("config")), **args)
+        else:
+            options = {k: args.pop(k) for k in ("online", "live", "scan_id", "evidence_id") if k in args}
+            settings = configure(args.pop("config"), **args)
+            result = run(command, settings, **options)
+    except (
+        OSError,
+        ValueError,
+        sqlite3.Error,
+        subprocess.SubprocessError,
+        RuntimeError,
+        KeyError,
+    ) as exc:
+        print(f"reelnester: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if not result.get("verification", result).get("ok", True):
+        return 1
+    return 0

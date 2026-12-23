@@ -1,0 +1,14 @@
+# Relative paths start at the directory containing this file.
+# Copy this file to a private directory before editing.
+root = "./library"
+state = "./preview"
+probe = false
+web = false
+# Compare measured versions after identification. SSH requires probe_root.
+# best_version = true
+
+# Optional inputs. Use reviewed snapshots from this same source only.
+# baseline_scan = "an-actual-scan-id"
+# aliases = "./aliases.json"
+# corrections = "./corrections.json"
+# sops_file = "./secrets.enc.yaml"

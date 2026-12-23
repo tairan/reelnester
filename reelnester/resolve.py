@@ -1,0 +1,268 @@
+"""Deterministic identity policies. No paths are chosen in this module."""
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from .catalog import title_key, work_key, work_titles
+from .episodes import Episodes, Fit, Missing
+from .signals import Signal
+from .tree import digest
+
+
+@dataclass(frozen=True)
+class Decision:
+    reason: str
+    media: dict[str, Any] | None = None
+    evidence: tuple[str, ...] = ()
+    rejected: dict[int, str] = field(default_factory=dict)
+
+
+def _metadata(work, ep=None):
+    return dict(
+        kind=work["kind"],
+        id=work["id"],
+        name=work["name"],
+        original=work.get("original", ""),
+        imdb=work.get("imdb", ""),
+        aliases=work.get("aliases", []),
+        episode_name=ep.name if ep else "",
+        episode_en=ep.en if ep else "",
+        year=work["year"],
+        season=ep.season if ep else None,
+        episode=ep.number if ep else None,
+        season_size=ep.count if ep else None,
+        episode_id=ep.ident if ep else None,
+    )
+
+
+def _crosscheck(subject, work):
+    imdb = work["imdb"]
+    if not imdb or work["id"] not in subject["external"].get(imdb, []):
+        return None
+    return next(
+        (
+            hit
+            for hit in subject["web"]
+            if hit["imdb"] == imdb
+            and title_key(hit["name"]) in work_titles(work)
+            and (not hit["year"] or hit["year"] == work["year"])
+        ),
+        None,
+    )
+
+
+def _title_proof(sig, work, subject):
+    """A directory cannot overrule an explicit, incompatible file title."""
+    names = work_titles(work)
+    matches = [t for t in sig.titles if title_key(t) in names]
+    proof = []
+    for key, ref in sorted(subject["refs"].items()):
+        if title_key(ref["title"]) in names and (
+            not ref.get("year") or str(ref["year"]) == work["year"]
+        ):
+            matches.append(key)
+            proof.append(f"别名 {key} → {ref['title']}，{ref['source']}")
+    if sig.file_names and not set(sig.file_names).intersection(matches):
+        return None, "文件片名与作品信息不一致"
+    if sig.required_titles and not set(sig.required_titles).intersection(matches):
+        return None, "同名 NFO 标题冲突"
+    if not matches and not sig.nfo_id and not sig.nfo_imdb:
+        return None, "未核实片名或别名"
+    if matches:
+        proof.append("精确片名或已核实别名 " + " / ".join(dict.fromkeys(matches)))
+    if sig.nfo_id or sig.nfo_imdb:
+        proof.append("同范围作品 NFO 标识一致")
+    if work["id"] in subject["local"]:
+        proof.append("已整理作品标识一致")
+    hit = _crosscheck(subject, work)
+    if hit:
+        proof.append(f"{hit['source']} 与 TMDB 交叉核实 {hit['imdb']}")
+    return proof, ""
+
+
+def _movie(sig, work, proof, ref):
+    if not (sig.year or sig.nfo_id or sig.nfo_imdb or ref):
+        return None, "电影缺少年份或权威标识"
+    seconds = sig.stream.get("seconds")
+    minutes = work["runtime"]
+    if ref and ref.get("edition"):
+        if not seconds or abs(seconds / 60 - ref["minutes"]) > 2:
+            return None, "发行版本片长无法核实"
+        proof.append(
+            f"{ref['edition']}，实测 {seconds} 秒，发行资料 {ref['minutes']} 分钟，TMDB 默认 {minutes} 分钟"
+        )
+        return dict(_metadata(work), edition=ref["edition"]), ""
+    if seconds and minutes:
+        if abs(seconds / 60 - minutes) > max(6, minutes * 0.08):
+            return None, "影片时长不符，可能为不同剪辑"
+        proof.append(f"实测 {seconds} 秒，TMDB {minutes} 分钟")
+    return _metadata(work), ""
+
+
+def _evaluate(sig, work, subject, episodes, ref):
+    if not work:
+        return None, Missing.WORK
+    if sig.nfo_id and sig.nfo_id != work["id"] or sig.nfo_imdb and sig.nfo_imdb != work["imdb"]:
+        return None, "作品 NFO 标识冲突"
+    if ref:
+        proof = ["文件指纹与复核记录一致", ref["source"]]
+    else:
+        if sig.year and work["year"] and sig.year != work["year"]:
+            return None, "年份与 TMDB 不一致"
+        proof, why = _title_proof(sig, work, subject)
+        if proof is None:
+            return None, why
+    if not work["year"]:
+        return None, Missing.YEAR
+    proof.append(f"TMDB {work['kind']}/{work['id']} · {work['name']} ({work['year']})")
+    if work["kind"] == "movie":
+        media, why = _movie(sig, work, proof, ref)
+    else:
+        episode, why = episodes.verify(sig, work, ref)
+        if episode is None:
+            return None, why
+        proof.extend(episode.proof)
+        media = _metadata(work, episode)
+    if not media:
+        return None, why
+    return (media, tuple(proof)), ""
+
+
+def _reason(rejected):
+    reasons = set(rejected.values())
+    if len(reasons) == 1:
+        return next(iter(reasons))
+    for issue in (
+        "TMDB 作品详情不可用",
+        "TMDB 分集数据不全",
+        "分集 NFO 的 TMDB 编号冲突",
+        Missing.CONFLICT,
+        "分集时长不符",
+        "影片时长不符，可能为不同剪辑",
+        "季集号超出 TMDB 范围",
+        "电影缺少年份或权威标识",
+    ):
+        if issue in reasons:
+            return issue
+    return "未找到可核实的唯一作品"
+
+
+def _reference_matches(subject, work):
+    return any(
+        title_key(ref["title"]) in work_titles(work) and str(ref.get("year", "")) == work["year"]
+        for ref in subject["refs"].values()
+    )
+
+
+def _disambiguate(sig, valid, facts, subject, episodes, rejected):
+    """Use all independent titles plus a second source, never a provider's rank."""
+    terms = {title_key(t) for t in sig.titles}
+    supported = []
+    for media, proof in valid:
+        work = facts["works"][work_key(media["kind"], media["id"])]
+        if not (_crosscheck(subject, work) or _reference_matches(subject, work)):
+            continue
+        names = terms & work_titles(work)
+        others = [facts["works"][work_key(v["kind"], v["id"])] for v, _ in valid if v != media]
+        unique_names = len(names) >= 2 and all((terms & work_titles(w)) < names for w in others)
+        unique_ref = _reference_matches(subject, work) and not any(
+            _reference_matches(subject, w) for w in others
+        )
+        if unique_names or unique_ref:
+            supported.append((media, proof))
+        elif (
+            media["kind"] == "tv"
+            and sig.season is not None
+            and not sig.competing_seasons
+            and episodes.profile(sig, work, sig.season) is Fit.AGREES
+            and all(episodes.profile(sig, w, sig.season) is Fit.CONFLICTS for w in others)
+        ):
+            supported.append((media, proof))
+    if len(supported) != 1:
+        return valid
+    for media, _ in valid:
+        if media != supported[0][0]:
+            rejected[media["id"]] = "不具备同等的独立片名与交叉佐证"
+    media, proof = supported[0]
+    return [(media, proof + ("多候选中仅此项具备完整的独立佐证",))]
+
+
+def _weaker_title(sig, work, subject, facts):
+    """A conflicting release order is not a license to select a homonym."""
+    names = {title_key(t) for t in sig.file_names}
+    matched = names & work_titles(work)
+    if not names or matched == names:
+        return False
+    for ident in subject["ids"]:
+        other = facts["works"].get(work_key(sig.kind, ident))
+        if (
+            other
+            and (not sig.year or other["year"] == sig.year)
+            and matched < (names & work_titles(other))
+        ):
+            return True
+    return False
+
+
+def _decide(sig: Signal, facts, episodes):
+    ref = facts["corrections"].get(sig.path)
+    if ref and ref.get("hold"):
+        return Decision("复核记录要求保留", evidence=(ref["source"],))
+    if sig.blocked or (not ref and sig.conflicts):
+        return Decision("、".join(sig.conflicts))
+    subject = facts["subjects"].get(digest(sig.key))
+    if not subject and not ref:
+        return Decision("缺少检索记录")
+    direct = ref or sig.nfo_id or sig.nfo_imdb
+    if not direct:
+        if subject["crowded"]:
+            return Decision("同名作品过多，需指定标识")
+        if any(job[0] == "search" for job, _ in subject["errors"]):
+            return Decision("TMDB 检索未完成")
+    kind = ref["kind"] if ref else sig.kind
+    ids = [ref["id"]] if ref else subject["ids"]
+    rejected = {}
+    valid = []
+    for ident in ids:
+        work = facts["works"].get(work_key(kind, ident))
+        result, why = _evaluate(sig, work, subject, episodes, ref)
+        if result is None:
+            rejected[ident] = why
+        else:
+            valid.append(result)
+    if not valid:
+        return Decision(_reason(rejected), rejected=rejected)
+    if len(valid) > 1 and not direct:
+        valid = _disambiguate(sig, valid, facts, subject, episodes, rejected)
+    if len(valid) > 1:
+        return Decision(
+            "多个候选均符合，需确认版本或年份",
+            evidence=tuple(f"TMDB {m['kind']}/{m['id']} · {m['name']} ({m['year']})" for m, _ in valid),
+            rejected=rejected,
+        )
+    media, proof = valid[0]
+    if not direct:
+        if any(isinstance(v, Missing) for v in rejected.values()):
+            return Decision("候选详情不全，无法排除同名作品", rejected=rejected)
+        work = facts["works"][work_key(kind, media["id"])]
+        if _weaker_title(sig, work, subject, facts):
+            return Decision("更完整的片名候选存在冲突，需确认发行顺序或版本", rejected=rejected)
+        if subject["truncated"] and not (
+            media["id"] in subject["local"]
+            or (
+                len({title_key(t) for t in sig.titles} & work_titles(work)) >= 2
+                and _crosscheck(subject, work)
+                and any(
+                    r["id"] == work["id"] and work_titles(r) & {title_key(t) for t in sig.titles}
+                    for r in subject["results"]
+                )
+            )
+            or _reference_matches(subject, work)
+        ):
+            return Decision("检索结果截断，缺少独立佐证", rejected=rejected)
+    return Decision("已核对复核记录与 TMDB" if ref else "作品与元数据一致", media, proof, rejected)
+
+
+def resolve(signals, facts):
+    episodes = Episodes(signals, facts)
+    return {path: _decide(sig, facts, episodes) for path, sig in sorted(signals.items())}

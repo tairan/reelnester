@@ -1,0 +1,89 @@
+[tools]
+python = "3.13.18"
+uv = "0.14.0"
+ruff = "0.17.8"
+ffmpeg = "9.1.0"
+sops = "3.13.3"
+
+[env]
+PYTHONDONTWRITEBYTECODE = "1"
+RUFF_NO_CACHE = "true"
+
+[tasks.doctor]
+description = "Show local tool versions without opening the media library"
+run = [
+    "python --version",
+    "uv --version",
+    "ruff --version",
+    "ffmpeg -version | head -n 1",
+    "ffprobe -version | head -n 1",
+    "sops --version --disable-version-check",
+]
+
+[tasks.format]
+description = "Organize imports and format project files"
+run = ["ruff check --select I --fix reelnester tests tools", "ruff format reelnester tests tools"]
+
+[tasks.lint]
+description = "Check Python code and formatting"
+run = ["ruff check reelnester tests tools", "ruff format --check reelnester tests tools"]
+
+[tasks.test]
+description = "Run offline tests using disposable libraries"
+run = "python -m unittest discover -s tests"
+
+[tasks.smoke]
+description = "Exercise preflight, apply, resume and rollback in isolated temporary libraries"
+run = "python -m unittest -v tests.test_execution"
+
+[tasks.check]
+description = "Run lint, format checks and offline tests"
+depends = ["lint", "test"]
+
+[tasks.build]
+description = "Build the public source tree, wheel, sdist and checksums"
+run = "python tools/build_release.py"
+
+[tasks.demo]
+description = "Preview a sample in ./demo-state or a fresh --state directory"
+run = "python -m reelnester demo --state ./demo-state"
+
+[tasks.scan]
+description = "Save a recursive inventory without moving media"
+run = "python -m reelnester scan"
+
+[tasks.fetch]
+description = "Collect metadata from cache or opt in to --online"
+run = "python -m reelnester fetch"
+
+[tasks.dry-run]
+description = "Generate a preview from a frozen scan and evidence"
+run = "python -m reelnester dry-run"
+
+[tasks.preview]
+description = "Scan, collect, preview and verify without moving media"
+run = "python -m reelnester all"
+
+[tasks.verify]
+description = "Check the saved preview and optionally re-read the library with --live"
+run = "python -m reelnester verify"
+
+[tasks.preflight]
+description = "Validate the live source and print the execution fingerprint"
+run = "python -m reelnester preflight"
+
+[tasks.apply]
+description = "Move files for an explicitly supplied --config and --fingerprint"
+run = "python -m reelnester apply"
+
+[tasks.status]
+description = "Show the execution journal for the configured library"
+run = "python -m reelnester status"
+
+[tasks.resume]
+description = "Continue an interrupted operation for a specific --run-id"
+run = "python -m reelnester resume"
+
+[tasks.rollback]
+description = "Reverse a recorded move batch for a specific --run-id"
+run = "python -m reelnester rollback"

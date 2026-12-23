@@ -1,0 +1,58 @@
+# ReelNester
+
+把本地或 NAS 上的电影、剧集和附件整理到可复核的目录中。ReelNester 先记录整棵目录树，再核实作品和季集、比较同版本质量、分配路径。**预览不改动媒体。正式移动需要单独指定预检指纹。**
+
+[English quick start](docs/quickstart.md) · [使用指南](docs/usage.md) · [执行与恢复](docs/execution.md) · [模块设计](docs/architecture.md) · [贡献指南](CONTRIBUTING.md)
+
+## 离线试用
+
+macOS 或 Linux，Python 3.11 及以上。运行时仅依赖 Python 标准库。源码仓库用 [mise](https://mise.jdx.dev/) 固定 Python、uv、Ruff、FFmpeg 和 SOPS 版本。检查 `mise.toml` 后运行以下命令。
+
+```sh
+mise trust ./mise.toml
+mise install
+mise run doctor
+mise run demo
+```
+
+打开 `demo-state/review.html`。示例包含两部已识别视频、一份关联字幕和一个待确认视频。期待 `verification.ok=true` 和 `projected_moves=0`。4 个源文件仍在 `demo-state/sample-media`。再次试用可指定新目录 `mise run demo -- --state ./test-preview`。
+
+已安装 Python 的用户可直接执行 `python3 -m reelnester demo --state ./demo-state`。安装 wheel 后也可直接使用 `reelnester` 命令。
+
+## 整理自己的媒体库
+
+复制 [本地示例](examples/local.toml) 或 [SSH 示例](examples/ssh.toml) 为私有的 `library.toml`。填写媒体根目录和独立的本地状态目录。已有整理成果时，先按[增量说明](docs/usage.md#增量处理)建立基线。
+
+```sh
+umask 077
+mise run preview -- --config ./library.toml
+mise run verify -- --config ./library.toml --live
+```
+
+1. 查看 `verification.json`。程序会离线重放决策、模拟整理后的下一轮扫描，并核对现场。默认只用本地缓存。缓存缺失会增加待复核项，使用 TMDB 前请阅读[在线检索与隐私说明](docs/usage.md#在线检索)。
+2. 打开 `review.html` 查看去向和理由。启用 `best_version = true` 后，程序按作品、季集和剪辑版本分组，再用实测技术指标选主版。其余版本单独保存在 `_Review/Duplicates`。信息不足的文件进入 `_Review/NeedsIdentification`，原盘保持结构。
+3. 确认 `changes.json` 和 `selections.json`。需要实际移动时，先备份、暂停媒体库写入，再按[执行与恢复](docs/execution.md)预检、应用和验收。预览通过只说明清单与证据一致，识别结果仍可能有误。
+
+## 常用任务
+
+| 目标 | 命令 |
+| --- | --- |
+| 列出任务与工具版本 | `mise tasks`、`mise run doctor` |
+| 格式化、静态检查、测试 | `mise run format`、`mise run lint`、`mise run test` |
+| 完整开发检查、独立执行演练 | `mise run check`、`mise run smoke` |
+| 分步准备清单 | `mise run scan`、`mise run fetch`、`mise run dry-run`、`mise run verify` |
+| 一次完成预览 | `mise run preview`，对应 `reelnester all` |
+| 手动执行及恢复 | `mise run preflight`、`mise run apply`、`mise run status`、`mise run resume`、`mise run rollback` |
+| 源码、wheel 和校验和 | `mise run build` |
+
+在任务名后用 `--` 传递应用参数，例如 `mise run preflight -- --help`。示例、测试和构建任务均不会对配置中的真实媒体执行移动。请将私有状态、片单和密钥留在公开仓库之外，详见[安全说明](SECURITY.md)。
+
+## 许可与致谢
+
+代码采用 [MIT 许可证](LICENSE)。第三方标识、元数据和服务遵循相应权利人的使用条件。
+
+<img src="reelnester/tmdb.svg" alt="TMDB" width="112">
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+[TMDB API FAQ](https://developer.themoviedb.org/docs/faq) · [TMDB 标识](https://www.themoviedb.org/about/logos-attribution) · [TVmaze](https://www.tvmaze.com/api) · [Cinemeta](https://v3-cinemeta.strem.io/)

@@ -1,0 +1,340 @@
+"""Application orchestration. Only collection uses a source or online provider."""
+
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import alignment, inventory, layout, probe, repository
+from .catalog import Catalog, check_references, existing, fingerprint, work_key
+from .config import Settings
+from .io import read, write, write_text
+from .planner import plan_library
+from .projection import project
+from .providers import Store, cache_name
+from .quality import POLICY
+from .report import render
+from .research import acquire
+from .resolve import resolve
+from .signals import extract, in_review
+from .tree import digest, require
+
+
+@dataclass(frozen=True)
+class Result:
+    index: dict
+    plan: dict
+    review: dict
+    rejections: dict
+
+
+def _bundle(index, streams, catalog, aliases, corrections, store, web):
+    signals = extract(index["rows"], streams)
+    facts = acquire(signals, store, catalog, aliases=aliases, corrections=corrections, web=web)
+    queries = [dict(key=list(k), cache=cache_name(k), error=e) for k, e in store.queries().items()]
+    return dict(
+        schema=1,
+        scan_id=index["scan_id"],
+        catalog=catalog.export(),
+        streams=streams,
+        aliases=aliases,
+        web=web,
+        facts=facts,
+        queries=queries,
+    )
+
+
+def _measure_versions(index, bundle, catalog, settings, root):
+    rows = index["rows"]
+    signals = extract(rows, bundle["streams"])
+    decisions = resolve(signals, bundle["facts"])
+    competing = [
+        group
+        for group in layout.groups(rows, decisions, catalog, best=True)
+        if not group.blocked and len(group.members) > 1
+    ]
+    paths = [p for group in competing for p in group.members]
+    native = not settings.host and str(root) == index["root"]
+    probes = probe.measure_quality(rows, paths, root, settings.state / "probe", native=native)
+    episodes = [g.members for g in competing if g.slot[1] is not None]
+    checks = alignment.measure(rows, episodes, probes, root, native=native)
+    return dict(policy=POLICY, probes=probes, alignments=checks)
+
+
+def references(settings, rows, inherited=None):
+    aliases = read(settings.aliases) if settings.aliases else {}
+    corrections = read(settings.corrections) if settings.corrections else (inherited or {})
+    check_references(aliases, corrections, rows)
+    return aliases, corrections
+
+
+def collect(index, settings: Settings, online=False, *, prior=None, inherited=None):
+    """Read the local inputs once and materialize the complete decision inputs."""
+    rows = index["rows"]
+    archive = inventory.verified_archive(index, settings.archive)
+    catalog = existing(rows, archive)
+    if prior:
+        for key, folders in prior.roots.items():
+            for folder in folders:
+                row = rows.get(folder)
+                if row and row["kind"] == "dir" and row["change"] == "unchanged":
+                    catalog.add(prior.works[key], folder)
+    aliases, corrections = references(settings, rows, inherited)
+    streams = {}
+    if settings.probe or settings.best_version:
+        root = settings.probe_root or Path(settings.source.root)
+        candidates = extract(rows, {})
+        streams = probe.measure(
+            rows,
+            [p for p, s in candidates.items() if "蓝光原盘" not in s.flags],
+            root,
+            settings.state / "probe",
+            native=not settings.host and str(root) == index["root"],
+        )
+    store = Store(
+        not online,
+        settings.state / "cache",
+        legacy_dir=settings.legacy_cache,
+        sops_file=settings.sops_file,
+    )
+    bundle = _bundle(index, streams, catalog, aliases, corrections, store, settings.web)
+    if settings.best_version:
+        bundle["quality"] = _measure_versions(index, bundle, catalog, settings, root)
+    return bundle, dict(store.stats)
+
+
+def calculate(index, bundle):
+    """Compile a report from frozen data, including all unresolved items."""
+    require(index["scan_id"] == bundle["scan_id"], "evidence for a different snapshot")
+    signals = extract(index["rows"], bundle["streams"])
+    decisions = resolve(signals, bundle["facts"])
+    catalog = Catalog.from_records(bundle["catalog"])
+    quality = bundle.get("quality")
+    require(quality is None or quality["policy"] == POLICY, "unknown version policy")
+    plan, review = plan_library(
+        index, signals, decisions, catalog, evidence_id=digest(bundle), quality=quality
+    )
+    reasons = {p: {str(k): v for k, v in d.rejected.items()} for p, d in decisions.items() if d.rejected}
+    return Result(index, plan, review, reasons)
+
+
+def _changes(plan):
+    return dict(
+        plan_id=plan["plan_id"],
+        create_dirs=plan["create_dirs"],
+        changes={p: e for p, e in plan["entries"].items() if p != e["target"]},
+    )
+
+
+def _selections(plan):
+    return dict(plan_id=plan["plan_id"], groups=plan.get("selections", {}))
+
+
+def export(folder: Path, result: Result, *, full=False):
+    write(folder / "index.json", result.index)
+    write(folder / "review.json", result.review)
+    if full:
+        write(folder / "changes.json", _changes(result.plan))
+        write(folder / "selections.json", _selections(result.plan))
+        write(folder / "rejected.json", result.rejections)
+        write_text(folder / "review.html", render(result.plan, result.review))
+    write(folder / "plan.json", result.plan)
+
+
+def _offline(settings, bundle):
+    failures = {tuple(q["key"]): q["error"] for q in bundle["queries"] if q["error"]}
+    return Store(
+        True, settings.state / "cache", legacy_dir=settings.legacy_cache, replay_errors=failures
+    )
+
+
+def _replay(index, bundle, settings):
+    """Read the provider cache offline and re-run every stage after scanning."""
+    replay = _bundle(
+        index,
+        bundle["streams"],
+        Catalog.from_records(bundle["catalog"]),
+        bundle["aliases"],
+        bundle["facts"]["corrections"],
+        _offline(settings, bundle),
+        bundle["web"],
+    )
+    if "quality" in bundle:
+        replay["quality"] = bundle["quality"]
+    require(digest(replay) == digest(bundle), "offline evidence differs from frozen acquisition")
+    return calculate(index, replay)
+
+
+def _target_catalog(plan, bundle):
+    catalog = Catalog.from_records(bundle["catalog"])
+    for e in plan["entries"].values():
+        m = e.get("media")
+        if m and e["status"] in ("keep", "move"):
+            work = bundle["facts"]["works"][work_key(m["kind"], m["id"])]
+            catalog.add(work, "/".join(e["target"].split("/")[:2]))
+    return catalog
+
+
+def held_corrections(plan, bundle):
+    return {
+        plan["entries"][p]["target"]: correction
+        for p, correction in bundle["facts"]["corrections"].items()
+        if plan["entries"][p]["status"] == "review"
+    }
+
+
+def baseline_inputs(db, index):
+    """Preserve decisions only when the file is still at its verified location."""
+    plan = repository.baseline_plan(db, index["baseline_run"])
+    if not plan:
+        return None, {}
+    _, bundle = repository.evidence(db, plan["scan_id"], plan["evidence_id"])
+    rows = index["rows"]
+    inherited = {
+        path: ref
+        for path, ref in held_corrections(plan, bundle).items()
+        if path in rows and fingerprint(rows[path]) == ref["fingerprint"]
+    }
+    return _target_catalog(plan, bundle), inherited
+
+
+def _pending(db, baseline_scan):
+    plan = repository.baseline_plan(db, baseline_scan)
+    if plan:
+        for src, entry in plan["entries"].items():
+            if entry["status"] == "review" and entry["target"] == src and not in_review(src):
+                yield src
+
+
+def _projected(result, bundle, settings):
+    after = project(result.index, result.plan)
+    catalog = _target_catalog(result.plan, bundle)
+    entries = result.plan["entries"]
+
+    def target(p):
+        return entries[p]["target"]
+
+    streams = {target(p): v for p, v in bundle["streams"].items()}
+    reviews = {target(p): v for p, v in bundle["facts"]["corrections"].items()}
+    projected = _bundle(
+        after, streams, catalog, bundle["aliases"], reviews, _offline(settings, bundle), bundle["web"]
+    )
+    if "quality" in bundle:
+        q = bundle["quality"]
+        projected["quality"] = dict(
+            policy=q["policy"],
+            probes={target(p): v for p, v in q["probes"].items()},
+            alignments=[
+                dict(c, shorter=target(c["shorter"]), longer=target(c["longer"]))
+                for c in q["alignments"]
+            ],
+        )
+    return calculate(after, projected), projected["queries"]
+
+
+def verify(db, settings: Settings, *, live=False):
+    folder = settings.state
+    plan = read(folder / "plan.json")
+    require(plan == repository.load_plan(db, plan["plan_id"]), "published plan differs from catalog")
+    index = inventory.load(db, plan["scan_id"])
+    require(index == read(folder / "index.json"), "published index differs from catalog")
+    _, bundle = repository.evidence(db, index["scan_id"], plan["evidence_id"])
+    require(bundle == read(folder / "evidence.json"), "published evidence differs from catalog")
+    require(_changes(plan) == read(folder / "changes.json"), "published changes differ from plan")
+    if "selections" in plan or (folder / "selections.json").exists():
+        require(
+            _selections(plan) == read(folder / "selections.json"),
+            "published selections differ from plan",
+        )
+    require(bundle["streams"] == read(folder / "streams.json"), "probe report differs from evidence")
+    repeat = _replay(index, bundle, settings)
+    require(
+        repeat.plan == plan and repeat.review == read(folder / "review.json"), "offline replay differs"
+    )
+    require(repeat.rejections == read(folder / "rejected.json"), "rejection history differs")
+    require(
+        (folder / "review.html").read_text(encoding="utf-8") == render(repeat.plan, repeat.review),
+        "HTML review differs from plan",
+    )
+    projected, follow_up = _projected(repeat, bundle, settings)
+    changes = projected.plan["stats"]["proposed_moves"]
+    prior = {e["target"] for e in repeat.review["items"].values()}
+    retained = set(projected.review["items"])
+    report = dict(
+        plan_id=plan["plan_id"],
+        replayed=True,
+        projected_moves=changes,
+        projected_queries=len(follow_up),
+        projected_unavailable=sum(q["error"] is not None for q in follow_up),
+        review_retained=prior == retained,
+        queries=len(bundle["queries"]),
+        unavailable=sum(q["error"] is not None for q in bundle["queries"]),
+        providers=dict(Counter(q["key"][0] for q in bundle["queries"])),
+        live=inventory.verify(index, settings.source) if live else None,
+    )
+    report["ok"] = not changes and prior == retained and (not live or report["live"]["ok"])
+    export(folder / "repeat", repeat)
+    export(folder / "projected", projected)
+    write(folder / "verification.json", report)
+    return report
+
+
+def run(command, settings, *, online=False, live=False, scan_id=None, evidence_id=None):
+    """Pin the actual scan and evidence IDs across the stages of an all-in-one run."""
+    require(command in {"scan", "fetch", "dry-run", "verify", "all"}, "unknown command")
+    state = settings.check().state
+    if command not in {"all", "scan"}:
+        require((state / "catalog.sqlite").is_file(), "missing state, run scan first")
+    output = {"mode": "dry-run"}
+    with repository.catalog_db(state / "catalog.sqlite") as db:
+        write(state / "verification.json", dict(ok=False, status="pending", command=command))
+        if command == "verify":
+            return verify(db, settings, live=live)
+        if command in {"all", "scan"}:
+            index = inventory.capture(
+                db,
+                settings.source,
+                settings.archive,
+                baseline_scan=settings.baseline_scan or None,
+                pending=_pending(db, settings.baseline_scan),
+            )
+            index = inventory.load(db, index["scan_id"])
+        else:
+            if command == "dry-run" and evidence_id:
+                linked_scan = repository.scan_for_evidence(db, evidence_id)
+                require(
+                    scan_id is None or scan_id == linked_scan, "evidence belongs to a different scan"
+                )
+                scan_id = linked_scan
+            index = inventory.load(db, scan_id)
+            if settings.root:
+                require(
+                    index["root"] == settings.source.root, "configured root differs from selected scan"
+                )
+        write(state / "index.json", index)
+        output.update(
+            scan_id=index["scan_id"], entries=len(index["rows"]), missing=len(index["missing"])
+        )
+        if command == "scan":
+            return output
+        if command in {"all", "fetch"}:
+            prior, inherited = baseline_inputs(db, index)
+            acquired, stats = collect(index, settings, online, prior=prior, inherited=inherited)
+            evidence_id = repository.freeze(db, acquired)
+            output["cache"] = stats
+        eid, bundle = repository.evidence(db, index["scan_id"], evidence_id)
+        output.update(
+            evidence_id=eid, unavailable=sum(q["error"] is not None for q in bundle["queries"])
+        )
+        write(state / "evidence.json", bundle)
+        write(state / "streams.json", bundle["streams"])
+        if command == "fetch":
+            return output
+        result = calculate(index, bundle)
+        repository.save_plan(db, result.plan)
+        export(state, result, full=True)
+        output.update(
+            plan_id=result.plan["plan_id"], stats=result.plan["stats"], report=str(state / "review.html")
+        )
+        if command == "all":
+            output["verification"] = verify(db, settings, live=True)
+        return output

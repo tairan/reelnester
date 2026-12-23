@@ -1,0 +1,194 @@
+"""Compile immutable observations to one complete, non-executable manifest."""
+
+from collections import Counter, defaultdict
+from pathlib import PurePosixPath as Path
+
+from .companions import propose
+from .layout import component, videos
+from .projection import validate
+from .review import checklist
+from .signals import AREA, TYPES, VIDEO, disc_members, eligible, in_review
+from .tree import digest, parent, path_key
+
+
+def _ancestors(p):
+    while p := parent(p):
+        yield p
+
+
+def _conflicts(rows, proposals):
+    """Detect collisions as a set. Never let iteration order pick a winner."""
+    occupied = {path_key(p): p for p in rows}
+    targets = defaultdict(set)
+    parents = defaultdict(set)
+    bad = set()
+    for p, e in proposals.items():
+        dst = e["target"]
+        if p == dst:
+            continue
+        key = path_key(dst)
+        targets[key].add(p)
+        if key in occupied:
+            bad.add(p)
+        for d in _ancestors(dst):
+            key = path_key(d)
+            prior = occupied.get(key)
+            if prior is not None:
+                if prior != d or rows[prior]["kind"] != "dir":
+                    bad.add(p)
+                break
+            parents[key].add((d, p))
+    for k, entries in parents.items():
+        if k in targets or len({d for d, _ in entries}) > 1:
+            bad.update(p for _, p in entries)
+            bad.update(targets[k])
+    for paths in targets.values():
+        if len(paths) > 1:
+            bad.update(paths)
+    return bad
+
+
+def _pending(src, why, proof=(), *, stay=False):
+    target = src
+    evidence = list(proof)
+    if not stay and not in_review(src):
+        candidate = AREA + "/" + "/".join(component(c, 255) for c in src.split("/"))
+        if src.endswith((" ", ".")) or Path(src).suffix != Path(candidate).suffix:
+            evidence.append("无法保留原始后缀，原位复核")
+        else:
+            target = candidate
+    return dict(kind="file", status="review", target=target, reason=why, evidence=evidence)
+
+
+def _protected(path, row):
+    system = row["change"] == "system"
+    return dict(
+        kind=row["kind"],
+        target=path,
+        status="system" if system else "keep",
+        reason="系统元数据" if system else "保留目录、特殊节点或非增量项",
+    )
+
+
+def _empty_dirs(rows, entries):
+    """Classify advisory cleanup candidates without proposing any deletions."""
+    now = set()
+    after = set()
+    children = set()
+    for p, row in rows.items():
+        children.add(parent(p))
+        if row["kind"] != "dir" and row["change"] != "system":
+            now.update(_ancestors(p))
+            after.update(_ancestors(entries[p]["target"]))
+    return {
+        p: ("after_moves" if p in now else "system_only" if p in children else "empty")
+        for p, r in sorted(rows.items())
+        if r["kind"] == "dir"
+        and r["change"] != "system"
+        and p not in after
+        and "/" in p
+        and p.split("/")[0] in TYPES
+    }
+
+
+def _assemble(rows, signals, decisions, catalog, quality):
+    discs = disc_members(rows)
+    proposals, held, selections = videos(
+        rows, signals, {p: d for p, d in decisions.items() if p not in discs}, catalog, quality=quality
+    )
+    bad = _conflicts(rows, proposals)
+    for primary, group in list(selections.items()):
+        if bad.intersection(group["members"]):
+            bad.update(group["members"])
+            del selections[primary]
+    for p in bad:
+        if p in decisions:
+            held[p] = "文件目标或上级路径冲突"
+        del proposals[p]
+    entries = {}
+    for p, row in sorted(rows.items()):
+        if p in discs and row["kind"] == "file" and eligible(p, row):
+            why = "原盘结构整体保留，等待整盘复核"
+            entries[p] = _pending(p, why, stay=True)
+        elif p in proposals:
+            entries[p] = proposals[p]
+        elif p in held:
+            entries[p] = _pending(p, held[p], decisions[p].evidence)
+        elif row["kind"] == "file" and eligible(p, row):
+            entries[p] = _pending(p, "附件或其他资源缺少唯一关联")
+        else:
+            entries[p] = _protected(p, row)
+    attachments = propose(
+        rows,
+        {p: e for p, e in entries.items() if e["kind"] == "file" and Path(p).suffix.lower() in VIDEO},
+    )
+    conflicts = _conflicts(rows, {**proposals, **attachments})
+    for p, entry in attachments.items():
+        if p not in conflicts and p not in discs:
+            entries[p] = entry
+    # New arrivals sometimes have the same path as an older review item.
+    # Use a stable, distinct review root and preserve the full relative name.
+    occupied = {path_key(p) for p in rows}
+    occupied.update(path_key(e["target"]) for e in entries.values())
+    blocked = any(
+        path_key(d) in occupied and rows.get(d, {}).get("kind") != "dir" for d in (AREA, parent(AREA))
+    )
+    for p in sorted(_conflicts(rows, entries)):
+        e = entries[p]
+        if e["status"] == "review" and p != e["target"]:
+            if blocked:
+                e["target"] = p
+                e["evidence"].append("复核区路径不可用，原位复核")
+                continue
+            label = "pending-" + digest(p)[:12]
+            prefix = label
+            i = 1
+            while path_key(f"{AREA}/{prefix}") in occupied:
+                i += 1
+                prefix = f"{label}-{i}"
+            occupied.add(path_key(f"{AREA}/{prefix}"))
+            e["target"] = f"{AREA}/{prefix}/" + e["target"][len(AREA) + 1 :]
+            e["evidence"].append("复核区同名，按来源路径区分")
+    return entries, selections
+
+
+def plan_library(index, signals, decisions, catalog, *, evidence_id="", quality=None):
+    rows = index["rows"]
+    entries, selections = _assemble(rows, signals, decisions, catalog, quality)
+    new_dirs = {
+        d
+        for p, e in entries.items()
+        if p != e["target"]
+        for d in _ancestors(e["target"])
+        if d not in rows
+    }
+    review = checklist(rows, entries, signals)
+    file_counts = Counter(e["status"] for e in entries.values() if e["kind"] == "file")
+    video_counts = Counter(entries[p]["status"] for p in signals)
+    stats = dict(
+        entries=len(rows),
+        files=sum(file_counts.values()),
+        files_by_status=dict(file_counts),
+        proposed_moves=sum(p != e["target"] for p, e in entries.items()),
+        video_candidates=len(signals),
+        videos_by_status=dict(video_counts),
+        create_dirs=len(new_dirs),
+        review_reasons=dict(Counter(e["reason"] for e in review.values())),
+    )
+    plan = dict(
+        schema=1,
+        mode="dry-run",
+        scan_id=index["scan_id"],
+        evidence_id=evidence_id,
+        stats=stats,
+        entries=entries,
+        create_dirs=sorted(new_dirs, key=lambda p: (p.count("/"), p)),
+        empty_dirs=_empty_dirs(rows, entries),
+    )
+    if quality is not None:
+        plan["selections"] = selections
+        stats["version_groups"] = len(selections)
+        stats["version_members"] = sum(len(group["members"]) for group in selections.values())
+    validate(index, plan)
+    plan["plan_id"] = digest(plan)
+    return plan, dict(plan_id=plan["plan_id"], items=review)

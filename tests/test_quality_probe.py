@@ -1,0 +1,277 @@
+"""Technical evidence for already approved duplicate candidates. No external tools required."""
+
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from reelnester import probe
+
+
+def movie(**kwargs):
+    track = dict(codec_type="video", codec_name="hevc", width=3840, height=1600)
+    return {**track, **kwargs}
+
+
+def result(*streams, duration="7234.6", bitrate="51000000"):
+    return {
+        "format": {"duration": duration, "bit_rate": bitrate, "tags": {"title": "discard this"}},
+        "streams": list(streams),
+    }
+
+
+class QualityTests(unittest.TestCase):
+    def test_tracks_cover_art_and_untrusted_text(self):
+        payload = result(
+            movie(disposition={"attached_pic": 1}, codec_name="mjpeg"),
+            movie(pix_fmt="yuv420p10le", color_transfer="smpte2084", bit_rate="46000000"),
+            dict(codec_type="audio", codec_name="aac", channels=2, tags={"language": "ENG"}),
+            dict(codec_type="audio", codec_name="ac3", channels=6, bit_rate="384000"),
+            dict(codec_type="subtitle", tags={"language": "fra", "title": "discard this"}),
+            dict(codec_type="subtitle", tags={"language": "not a language"}),
+        )
+        self.assertEqual(
+            probe.clean_quality(payload),
+            dict(
+                codec="hevc",
+                seconds=7235,
+                width=3840,
+                height=1600,
+                bit_depth=10,
+                hdr="PQ",
+                video_bitrate=46000000,
+                bitrate=51000000,
+                audio=[
+                    dict(codec="aac", channels=2, language="eng", bitrate=0),
+                    dict(codec="ac3", channels=6, language="und", bitrate=384000),
+                ],
+                subtitles=["fra", "und"],
+            ),
+        )
+
+    def test_only_independent_audio_tracks(self):
+        audio = dict(codec_type="audio", codec_name="aac", channels=8)
+        ignore = [
+            "comment",
+            "dependent",
+            "disabled",
+            "metadata",
+            "descriptions",
+            "visual_impaired",
+            "clean_effects",
+        ]
+        streams = [dict(audio, disposition={name: 1}) for name in ignore]
+        streams += [dict(audio, channels=0), dict(audio, codec_name="unknown")]
+        streams.append(dict(audio, channels=2, disposition={"default": 0}, tags={"BPS": "128000"}))
+        data = probe.clean_quality(result(movie(), *streams))
+        self.assertEqual(data["audio"], [dict(codec="aac", channels=2, language="und", bitrate=128000)])
+
+    def test_unknown_data_stays_unknown_and_bitrate_belongs_to_the_stream(self):
+        info = probe.clean_quality(result(movie()))
+        self.assertEqual((info["video_bitrate"], info["bitrate"]), (0, 51000000))
+        self.assertEqual((info["bit_depth"], info["hdr"]), (0, ""))
+        for tag in ("BPS", "BPS-eng"):
+            data = probe.clean_quality(result(movie(tags={tag: "12500000"})))
+            self.assertEqual(data["video_bitrate"], 12500000)
+        for stream, expected in [
+            (movie(tags={"BPS": "garbage"}), 0),
+            (movie(tags={"BPS": "-1"}), 0),
+            (movie(tags={"BPS": "22000", "BPS-eng": "44000"}), 0),
+            (movie(bit_rate="10000", tags={"BPS": "22000"}), 10000),
+        ]:
+            data = probe.clean_quality(result(stream, bitrate="N/A"))
+            self.assertEqual((data["video_bitrate"], data["bitrate"]), (expected, 0))
+
+    def test_depth_and_hdr_require_explicit_metadata(self):
+        for fmt, depth in (("yuv420p", 8), ("yuv422p12le", 12), ("p010le", 10), ("unknown", 0)):
+            self.assertEqual(probe.clean_quality(result(movie(pix_fmt=fmt)))["bit_depth"], depth)
+        for trc, side, hdr in [
+            ("bt709", "", "SDR"),
+            ("arib-std-b67", "", "HLG"),
+            ("unknown", "", ""),
+            ("smpte2084", "DOVI configuration record", "DV"),
+            ("smpte2084", "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)", "HDR10+"),
+        ]:
+            stream = movie(
+                bits_per_raw_sample="10", color_transfer=trc, side_data_list=[{"side_data_type": side}]
+            )
+            info = probe.clean_quality(result(stream))
+            self.assertEqual((info["hdr"], info["bit_depth"]), (hdr, 10))
+
+    def test_implausible_matroska_track_statistic_is_not_used_for_ranking(self):
+        # Track statistics can survive a remux or a re-encode.
+        stream = movie(tags={"BPS": "20000000"})
+        info = probe.clean_quality(result(stream, bitrate="2000000"))
+        self.assertEqual((info["video_bitrate"], info["bitrate"]), (0, 2000000))
+
+    def test_refuse_missing_or_ambiguous_main_video(self):
+        for obj in [
+            {},
+            result(),
+            result(movie(width=0)),
+            result(movie(height=None)),
+            result(movie(codec_name="")),
+            result(movie(), duration="inf"),
+            result(movie(), duration="-22"),
+            result(movie(), duration="N/A"),
+            result(movie(), duration=True),
+            result(movie(disposition={"attached_pic": 1})),
+            result(movie(), movie()),
+            result(None),
+            result(movie(disposition={"default": 1}), movie(disposition={"default": 1})),
+        ]:
+            with self.subTest(obj=obj):
+                self.assertEqual(probe.clean_quality(obj), {})
+        selected = movie(codec_name="h264", disposition={"default": 1})
+        self.assertEqual(probe.clean_quality(result(movie(), selected))["codec"], "h264")
+
+
+class QualityAdapterTests(unittest.TestCase):
+    def setUp(self):
+        space = tempfile.TemporaryDirectory()
+        self.addCleanup(space.cleanup)
+        self.root = Path(space.name) / "media"
+        self.root.mkdir()
+        self.cache = Path(space.name) / "state" / "probe"
+        self.video = self.root / "example.mkv"
+        self.video.write_bytes(b"sample")
+        self.st = self.video.stat()
+        self.row = dict(
+            kind="file", inode=self.st.st_ino, size=self.st.st_size, mtime=self.st.st_mtime_ns
+        )
+        self.expected = probe.clean_quality(result(movie(pix_fmt="yuv420p10le")))
+
+    def read(self, row=None, native=True):
+        name = self.video.name
+        rows = {name: self.row if row is None else row}
+        return probe.measure_quality(rows, [name], self.root, self.cache, native=native)[name]
+
+    def test_only_requested_files_once_including_unchanged_copies(self):
+        prior = self.root / "archive.mkv"
+        prior.write_bytes(b"archive")
+        st = prior.stat()
+        rows = {
+            prior.name: dict(
+                kind="file", change="unchanged", inode=st.st_ino, size=st.st_size, mtime=st.st_mtime_ns
+            ),
+            self.video.name: self.row,
+            "other.mkv": self.row,
+        }
+        paths = [self.video.name, prior.name, self.video.name]
+        with patch.object(probe, "read_quality", return_value=self.expected) as read:
+            measured = probe.measure_quality(rows, iter(paths), self.root, self.cache)
+            self.assertEqual(list(measured), paths[:2])
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual({call.args[0] for call in read.call_args_list}, {self.video, prior})
+            self.assertEqual(probe.measure_quality(rows, [], self.root, self.cache), {})
+            self.assertEqual(read.call_count, 2)
+
+    def test_cache_isolated_by_profile_and_checks_full_measurement(self):
+        brief = {"width": 1920, "height": 1080, "seconds": 7200, "codec": "hevc"}
+        rows = {self.video.name: self.row}
+        with (
+            patch.object(probe, "read_info", return_value=brief) as light,
+            patch.object(probe, "read_quality", return_value=self.expected) as rich,
+        ):
+            for _ in range(2):
+                self.assertEqual(
+                    probe.measure(rows, rows, self.root, self.cache)[self.video.name], brief
+                )
+                self.assertEqual(self.read(), self.expected)
+            light.assert_called_once()
+            rich.assert_called_once()
+            self.assertEqual(len(list(self.cache.glob("*.json"))), 2)
+            item = next(self.cache.glob("quality-v1-*.json"))
+            stored = json.loads(item.read_bytes())
+            stored["value"]["video_bitrate"] += 1
+            for bad in ("{", json.dumps(brief), json.dumps(stored)):
+                item.write_text(bad)
+                self.assertEqual(self.read(), self.expected)
+            self.assertEqual(rich.call_count, 4)
+            self.assertEqual(self.read(native=False), self.expected)
+            self.assertEqual(rich.call_count, 5)
+            self.assertNotIn(self.video.name, item.read_text())
+
+    def test_local_identity_rechecked_on_cache_hit_and_native_vs_smb(self):
+        row = dict(self.row, inode=self.st.st_ino + 1)
+        row["mtime"] = self.st.st_mtime_ns // 100 * 100
+        with patch.object(probe, "read_quality", return_value=self.expected) as read:
+            self.assertEqual(self.read(row), {})
+            self.assertEqual(self.read(row, native=False), self.expected)
+            self.assertEqual(self.read(dict(row, mtime=row["mtime"] + 100), native=False), {})
+            self.assertEqual(self.read(), self.expected)
+            self.video.rename(self.root / "retired")
+            self.video.write_bytes(b"sample")
+            os.utime(self.video, ns=(self.st.st_atime_ns, self.st.st_mtime_ns))
+            self.assertEqual(self.read(), {})
+            self.assertEqual(read.call_count, 2)
+
+    def test_pre_and_post_probe_check_prevents_caching_a_replacement(self):
+        def swap(video):
+            video.rename(self.root / "retired")
+            video.write_bytes(b"sample")
+            os.utime(video, ns=(self.st.st_atime_ns, self.st.st_mtime_ns))
+            return self.expected
+
+        with patch.object(probe, "read_quality", side_effect=swap):
+            self.assertEqual(self.read(native=False), {})
+        self.assertFalse(self.cache.exists())
+
+    def test_skip_missing_unsafe_and_non_file_inputs(self):
+        link = self.root / "linked"
+        link.symlink_to(self.video)
+        (self.root / "sub").mkdir()
+        (self.root / "sub" / self.video.name).hardlink_to(self.video)
+        (self.root / "linked-parent").symlink_to(self.root / "sub", target_is_directory=True)
+        unsafe = [
+            link.name,
+            "../example.mkv",
+            str(self.video),
+            "linked-parent/example.mkv",
+            "not-indexed",
+        ]
+        rows = {k: self.row for k in unsafe[:-1]}
+        with patch.object(probe, "read_quality") as read:
+            self.assertEqual(
+                probe.measure_quality(rows, unsafe, self.root, self.cache), dict.fromkeys(unsafe, {})
+            )
+            for override in (dict(change="system"), dict(kind="dir"), dict(size=100), dict(mtime=0)):
+                self.assertEqual(self.read(dict(self.row, **override)), {})
+            read.assert_not_called()
+
+    def test_ffprobe_failure_is_retriable_and_cached_fields_are_minimal(self):
+        failures = [
+            FileNotFoundError(),
+            subprocess.TimeoutExpired("ffprobe", 16),
+            subprocess.CompletedProcess([], 0, stdout=b"not json"),
+            subprocess.CompletedProcess([], 0, stdout=b"{}"),
+        ]
+        good = subprocess.CompletedProcess(
+            [], 0, stdout=json.dumps(result(movie(pix_fmt="yuv420p10le"))).encode()
+        )
+        with patch.object(probe.subprocess, "run", side_effect=[*failures, good]) as run:
+            for _ in failures:
+                self.assertEqual(self.read(), {})
+                self.assertFalse(self.cache.exists())
+            self.assertEqual(self.read(), self.expected)
+            args = run.call_args.args[0]
+            self.assertEqual(args[0], "ffprobe")
+            self.assertEqual(args[args.index("-protocol_whitelist") + 1], "file")
+            self.assertIn("-format_whitelist", args)
+            self.assertEqual(run.call_args.kwargs["timeout"], 16)
+            entries = args[args.index("-show_entries") + 1]
+            self.assertNotIn("title", entries)
+            self.assertNotIn("filename", entries)
+            self.assertIn("attached_pic", entries)
+            self.assertEqual(args[-1], str(self.video))
+            self.assertNotIn("discard this", next(self.cache.iterdir()).read_text())
+
+    def test_cache_directory_link_must_not_write_into_the_library(self):
+        self.cache.parent.mkdir()
+        self.cache.symlink_to(self.root, target_is_directory=True)
+        with patch.object(probe, "read_quality", return_value=self.expected):
+            self.read()
+        self.assertEqual(list(self.root.iterdir()), [self.video])

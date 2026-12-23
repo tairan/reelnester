@@ -1,0 +1,5 @@
+global-exclude *
+include .gitignore LICENSE README.md CONTRIBUTING.md SECURITY.md MANIFEST.in mise.toml pyproject.toml
+include .github/workflows/ci.yml tools/build_release.py
+include reelnester/tmdb.svg reelnester/*.py tests/*.py examples/*.toml docs/*.md
+global-exclude ._* secret* private* credentials* *.env.*

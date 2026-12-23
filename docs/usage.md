@@ -1,0 +1,137 @@
+# 使用指南
+
+以下示例从源码目录运行。安装 wheel 后可以把 `python3 -m reelnester` 换成虚拟环境里的 `reelnester`。本地运行使用 Python 3.11 以上版本和 POSIX 文件路径。只在新建的、由本人控制的本地目录中保存状态，一个目录一次运行一条命令。
+
+## 增量处理
+
+对已经整理过的媒体库，先做一次只读盘点。核实根目录、文件数和内容范围后，保留终端返回的完整 `scan_id`。
+
+```sh
+umask 077
+python3 -m reelnester scan --root ./library --state ./preview
+```
+
+等新文件复制完成后，用这次盘点作为对照。将下方的 `SCAN_ID` 替换为保存的值。
+
+```sh
+python3 -m reelnester all --root ./library --state ./preview --baseline-scan SCAN_ID
+```
+
+| 文件情况 | 处理方式 |
+| --- | --- |
+| 基线之外新出现的文件、原位替换或可唯一追溯的移动 | 重新提取证据，纳入本轮判断 |
+| 未发生变化的常规文件 | 保留原位，参与目录归属、冲突和版本检查 |
+| `_Incoming`、`_Review/NeedsIdentification`、`_Review/NeedsIdentification-数字`（如 `NeedsIdentification-2`） | 每轮重新判断，即使文件未变化 |
+| `Books`、`X-Art`、其他 `_Review` 分区、系统目录、隐藏路径 | 保留在索引中，排除自动整理 |
+| 已消失的路径 | 写入 `index.json` 的 `missing`，不发起删除 |
+| 软链接和特殊节点 | 记录节点，扫描不跟随链接 |
+| 原盘目录 BDMV、VIDEO_TS 及同盘资源 | 保留结构，新增或待定成员在原位复核 |
+
+普通文件按类型、inode、字节数和纳秒修改时间比较。移动推断要求原路径消失，身份在前后各出现一次。目录按类型和 inode 比较。跨设备挂载、换盘或连接别名变更可能使旧基线不可用。先确认挂载正常，再为新来源独立建库。
+
+**预览不会自动成为基线。** 没有实际整理前请继续使用原先审核过的扫描 ID。把预览前的最新扫描直接提升为基线，可能让尚未处理的普通路径被当成未变化。没有提供基线时，首次扫描中的普通文件均按新增处理。
+
+正式应用后请使用 `execution.json` 中已验收的 `baseline_scan`，详见[执行与恢复](execution.md)。
+
+## 分步运行
+
+```sh
+python3 -m reelnester scan --root ./library --state ./preview
+python3 -m reelnester fetch --state ./preview
+python3 -m reelnester dry-run --state ./preview
+python3 -m reelnester verify --state ./preview
+python3 -m reelnester verify --state ./preview --root ./library --live
+```
+
+1. `scan` 递归记录每一层、每个叶子文件、直接位于父目录的文件及 NFO 摘要。快照保存到本地 SQLite。遇到无法访问的目录或嵌套挂载会中止。
+2. `fetch` 从指定快照采集证据。默认选最近扫描，可传入 `--scan-id`。本地技术探测使用 `--probe --root ./library`。可在此阶段重新采集人工校正后的证据。
+3. `dry-run` 只消费冻结的快照和证据。默认选择最近扫描及其最近一次采集。用 `--evidence-id` 可以回到该证据对应的扫描，同时传入不匹配的 `--scan-id` 会报错。
+4. `verify` 对照 SQLite、缓存和各份导出文件，离线重算并模拟新路径。`--live` 额外复扫源目录。`all` 连续执行以上步骤并包含现场复扫。
+5. 每个阶段都会把 `verification.json` 置为待校验。中断后可能还留有上次导出的文件。重新运行完整流程或对相应快照重算并校验，确认 ID 一致后再使用。纯离线校验会把 `live` 置空。
+
+## 在线检索
+
+准备自己的 [TMDB API Read Access Token](https://developer.themoviedb.org/docs/authentication-application)。支持从进程环境读取 `TMDB_ACCESS_TOKEN`，或在私有 TOML 中配置 `sops_file`。两者同时存在时使用 SOPS。需要本机可用的 `sops`、解密权限和 YAML 中的 `themoviedb.access_token`。命令行和 TOML 中都不填写明文令牌。
+
+把 [local.toml](../examples/local.toml) 复制为私有的 `library.toml` 并按实际路径调整。
+
+```toml
+root = "./library"
+state = "./preview"
+sops_file = "./secrets.enc.yaml"
+web = false
+probe = false
+```
+
+```sh
+python3 -m reelnester all --config ./library.toml --online
+```
+
+- `--online` 允许缓存未命中时查询 TMDB，传出清洗后的候选标题、年份、类型或作品与季集标识。不会把媒体内容作为网络请求体。清洗可能残留私人命名，请在开启前核对资料范围。
+- `--web` 或 `web = true` 增加公开检索。ASCII 剧名查询 TVmaze，其余查询 Cinemeta。结果只作候选，还需核实 TMDB。没有 `--online` 时仍只读缓存。
+- `--probe` 或 `probe = true` 需要 ffprobe，仅读取媒体技术信息。缺失或探测失败的结果为空对象。检查 `streams.json`，空值不提供时长或分辨率证据。
+- 可复用的成功结果按请求缓存，不自动过期。需要重新向服务核实时，请保留当前目录，用一个新的独立状态目录从 `scan` 开始。服务不可用与查询无结果分开记录。已冻结的缺失记录要经 `fetch` 重新采集才能改变。
+- TOML 中的本地相对路径以配置文件所在目录为起点，命令行相对路径以当前目录为起点。命令行已提供的值优先，未知配置键会报错。
+
+### NAS
+
+参考 [ssh.toml](../examples/ssh.toml)。`host` 是已有 SSH 主机别名，`root` 是远端绝对路径，`state` 始终在本机。应预先用可信的主机指纹建立非交互 SSH 连接，远端需有 Python 3.8 或更高版本，可执行 `python3 -B -`。预览可使用只读账号，实际移动需要相应目录和日志权限。远端无需安装 ReelNester。SSH 盘点和 `--live` 会访问远端，即使没有启用外部检索。
+
+如果同一目录另有本机挂载，可把 `probe_root` 设为挂载路径，并启用 `probe`。跨挂载使用相对路径、大小和 100 纳秒精度的时间比对，无法证明两个不同挂载一定指向相同内容。不要混用不同媒体库。没有本地挂载时关闭 `probe` 和 `best_version`。
+
+## 主版本选择
+
+在本地配置中设 `best_version = true`，或在采集时使用 `--best-version` 并在正式配置中保留该设置。该模式会自动开启技术探测。使用 `mise install` 提供的 ffprobe 和 FFmpeg，SSH 场景需配置 `probe_root`。
+
+- 先确认 TMDB 作品、季集和剪辑版，再比较同一组。导演剪辑、院线、加长版分开保留。无法可靠区分剪辑、目标占用或已有版本带有不确定归属的附件时，先复核。
+- 时长差通常不得超过 30 秒和短版时长 1% 中的较大值。只对两份已确认的同一集、差值同时在 120 秒和 4% 以内的情况，额外核对三段音频。三段相关系数至少为 0.85，时间偏差须稳定并与片头或片尾差异相符。音频片段仅存于内存。
+- 依次比较实测像素数、动态范围、位深、同编码视频码率、无损音轨、最大声道数、音轨数、内封字幕数和同编码总码率。缺少可比指标时跳过该项。各项实测完全相同且有总码率时，优先现存主版，再按路径长度和字典序稳定选择。技术指标无法保证主观画质或完整性。
+- 主版进入媒体库，副本保存在 `_Review/Duplicates`。独属附件跟随对应版本，无法唯一归属的附件另行复核。同一来源再次出现会使用空闲的副本名。历史自定义版名如与技术词完全相同，须核对旧命名的含义。
+
+## 读懂输出
+
+| 文件 | 目的 |
+| --- | --- |
+| `review.html` | 直接用浏览器打开。按类型、原因和路径过滤，展开详情，查看证据并复制指纹 |
+| `index.json`、`catalog.sqlite` | 原始节点、差异记录、历史扫描、检索证据和逐文件决策 |
+| `evidence.json`、`streams.json` | 采集结果、外部查询及错误、技术探测摘要 |
+| `plan.json` | 每个源节点的唯一目标、决策、理由及所需目录。`empty_dirs` 只供参考 |
+| `selections.json` | 每组主版、成员、已入库成员、剪辑及选择依据 |
+| `changes.json` | 所有源路径和目标不同的文件，含拟转入复核区的文件 |
+| `review.json`、`rejected.json` | 待核对指纹、核对方法、可能关联的视频及未采用的候选理由 |
+| `verification.json`、`repeat/`、`projected/` | 校验结果、重放和虚拟整理后的下一轮预览 |
+
+`review` 与路径发生变化可以同时成立。未识别的普通文件拟转入 `_Review/NeedsIdentification`，按原始层级区分来源。在复核区、原盘内部、后缀无法安全保留或复核区被文件占用时会保留原位。附件的 `possible_video_targets` 是核对提示，不等同于已绑定。
+
+一份可复核的清单应满足 `ok=true`、`replayed=true`、`projected_moves=0`、`review_retained=true`。核对 `plan_id`，同时查看首轮的 `unavailable`、模拟后复算的 `projected_unavailable` 和现场比对 `live`。现场有路径变化时请待复制结束后重跑。单纯目录时间或大小变化单独记录。退出码 `0` 表示命令完成，`1` 表示校验条件未满足，`2` 表示参数、输入、存储或一致性检查报错。校验通过仍可能有待复核条目或不可用的查询。
+
+## 人工复核
+
+必要时在私有配置中增加 `aliases = "./aliases.json"` 或 `corrections = "./corrections.json"`。两份文件均为 UTF-8 JSON 对象。别名键应使用实际提取出的候选名称，值提供经核实的作品名、可选年份及出处。以下均为合成数据。
+
+```json
+{
+  "夜渡": {"title": "Night Ferry", "year": "2019", "source": "演示发行目录第 7 页"}
+}
+```
+
+逐文件更正使用原始相对路径。把示例指纹替换为该条 `review.json` 的 `fingerprint`，填写独立核实的 TMDB 编号和依据。
+
+```json
+{
+  "_Incoming/夜渡/01.mkv": {
+    "fingerprint": "COPY_FROM_THIS_SCAN",
+    "kind": "tv", "id": 901, "season": 1, "episode": 1,
+    "source": "对照演示发行目录与片头编号"
+  },
+  "_Incoming/Unknown.mp4": {
+    "fingerprint": "COPY_FROM_THIS_SCAN",
+    "hold": true,
+    "source": "两个剪辑版仍待区分"
+  }
+}
+```
+
+电影使用 `kind = movie`，不填写季集。需确认特定剪辑版时同时填写 `edition` 和正整数 `minutes`，程序要求实测时长可以佐证。剧集可用第 0 季表示特别篇，集号必须为正数。`hold` 只与指纹和依据一起使用。
+
+更正只能用于参与识别的视频。指纹绑定当时的文件元数据，文件替换、改名或离开原目录后可能失效。逐项检查过期说明，重新确认或移出该记录，再运行 `fetch`、`dry-run`、`verify`。人工指定会改变候选范围，提供的来源文本由人审核，程序不会自动判断链接是否可信。
