@@ -86,14 +86,15 @@ def _movie(sig, work, proof, ref):
     seconds = sig.stream.get("seconds")
     minutes = work["runtime"]
     if ref and ref.get("edition"):
-        if not seconds or abs(seconds / 60 - ref["minutes"]) > 2:
+        if not seconds or abs(seconds - ref["minutes"] * 60) > 2 * 60:
             return None, "发行版本片长无法核实"
         proof.append(
             f"{ref['edition']}，实测 {seconds} 秒，发行资料 {ref['minutes']} 分钟，TMDB 默认 {minutes} 分钟"
         )
         return dict(_metadata(work), edition=ref["edition"]), ""
     if seconds and minutes:
-        if abs(seconds / 60 - minutes) > max(6, minutes * 0.08):
+        expected = minutes * 60
+        if abs(seconds - expected) > max(6 * 60, expected * 8 // 100):
             return None, "影片时长不符，可能为不同剪辑"
         proof.append(f"实测 {seconds} 秒，TMDB {minutes} 分钟")
     return _metadata(work), ""
@@ -222,16 +223,26 @@ def _decide(sig: Signal, facts, episodes):
     kind = ref["kind"] if ref else sig.kind
     ids = [ref["id"]] if ref else subject["ids"]
     rejected = {}
+    observations = [ref["source"]] if ref else []
     valid = []
     for ident in ids:
         work = facts["works"].get(work_key(kind, ident))
         result, why = _evaluate(sig, work, subject, episodes, ref)
         if result is None:
             rejected[ident] = why
+            if kind == "tv" and work:
+                observations.extend(episodes.review_evidence(sig, work, why, ref))
+            elif why == "电影缺少年份或权威标识":
+                observations.append(f"片名候选 TMDB movie/{ident} · {work['name']} ({work['year']})")
+            elif why == "影片时长不符，可能为不同剪辑":
+                observations.append(
+                    f"TMDB movie/{ident} · {work['name']} ({work['year']})，"
+                    f"实测 {sig.stream['seconds']} 秒，TMDB {work['runtime']} 分钟"
+                )
         else:
             valid.append(result)
     if not valid:
-        return Decision(_reason(rejected), rejected=rejected)
+        return Decision(_reason(rejected), evidence=tuple(observations), rejected=rejected)
     if len(valid) > 1 and not direct:
         valid = _disambiguate(sig, valid, facts, subject, episodes, rejected)
     if len(valid) > 1:
@@ -243,10 +254,16 @@ def _decide(sig: Signal, facts, episodes):
     media, proof = valid[0]
     if not direct:
         if any(isinstance(v, Missing) for v in rejected.values()):
-            return Decision("候选详情不全，无法排除同名作品", rejected=rejected)
+            return Decision(
+                "候选详情不全，无法排除同名作品", evidence=tuple(observations), rejected=rejected
+            )
         work = facts["works"][work_key(kind, media["id"])]
         if _weaker_title(sig, work, subject, facts):
-            return Decision("更完整的片名候选存在冲突，需确认发行顺序或版本", rejected=rejected)
+            return Decision(
+                "更完整的片名候选存在冲突，需确认发行顺序或版本",
+                evidence=tuple(observations),
+                rejected=rejected,
+            )
         if subject["truncated"] and not (
             media["id"] in subject["local"]
             or (

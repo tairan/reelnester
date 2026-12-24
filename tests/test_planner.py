@@ -6,6 +6,7 @@ from reelnester.catalog import Catalog
 from reelnester.planner import plan_library
 from reelnester.projection import project
 from reelnester.resolve import Decision
+from reelnester.review import prior_targets
 from reelnester.signals import extract
 from reelnester.tree import digest
 
@@ -44,6 +45,71 @@ class Planning(unittest.TestCase):
     source = "_Incoming/Aurora.S01E02.mkv"
     root = "TV Shows/Aurora (2020)"
     destination = root + "/Season 01/Aurora (2020) - S01E02.mkv"
+
+    def test_release_order_and_copy_selection_have_different_review_instructions(self):
+        path = "_Review/NeedsIdentification/TV Shows/unsorted/Season 01/Aurora.S01E01.mp4"
+        index = snapshot(existing=[path])
+        for reason, expected in (
+            ("更完整的片名候选存在冲突，需确认发行顺序或版本", "发行顺序"),
+            ("同一作品或集号存在无法区分的版本", "音轨"),
+            ("多个候选均符合，需确认版本或年份", "分集编号"),
+            ("分集时长不符", "时长"),
+        ):
+            with self.subTest(reason=reason):
+                plan, review = build(index, {path: Decision(reason)})
+                self.assertEqual(plan["stats"]["proposed_moves"], 0)
+                self.assertIn(expected, review["items"][path]["check"])
+
+    def test_film_identity_or_edition_uncertainty_does_not_imply_multiple_copies(self):
+        path = "_Review/NeedsIdentification/Movies/Aurora/Aurora.mp4"
+        for reason in ("多个候选均符合，需确认版本或年份", "发行版本片长无法核实"):
+            with self.subTest(reason=reason):
+                plan, review = build(snapshot(existing=[path]), {path: Decision(reason)})
+                self.assertEqual(plan["stats"]["proposed_moves"], 0)
+                self.assertIn("发行版", review["items"][path]["check"])
+                self.assertNotIn("副本", review["items"][path]["check"])
+
+    def test_review_partitions_do_not_imply_a_verified_primary(self):
+        copy = "_Review/Duplicates/Archive/Season 01/S01E01.mp4"
+        other = "_Review/Unclassified/Archive.zip"
+        hidden = "_Review/Duplicates/.DS_Store"
+        ix = snapshot(copy, other, hidden)
+        ix["rows"][hidden]["change"] = "system"
+        plan, review = build(ix, {})
+        self.assertEqual(plan["stats"]["proposed_moves"], 0)
+        self.assertFalse(review["items"])
+        for path in (copy, other):
+            self.assertEqual(plan["entries"][path]["status"], "keep")
+        self.assertIn("未核验主版", plan["entries"][copy]["reason"])
+        self.assertIn("复核分区", plan["entries"][other]["reason"])
+        self.assertEqual(plan["entries"][hidden]["status"], "system")
+
+    def test_history_never_narrows_an_ambiguous_hint_due_to_source_changes(self):
+        pending = "_Review/NeedsIdentification/Aurora/sub.srt"
+        targets = [self.destination, self.destination.replace("02.mkv", "03.mkv")]
+        plan = {"entries": {pending: {"status": "review", "reason": "待核", "target": pending}}}
+        hints = {pending: targets}
+        snapshot_rows = snapshot(existing=[pending, *targets])["rows"]
+        self.assertEqual(prior_targets(plan, snapshot_rows, hints), hints)
+        for path in (pending, *targets):
+            with self.subTest(path=path):
+                changed = deepcopy(snapshot_rows)
+                changed[path]["change"] = "modified"
+                self.assertFalse(prior_targets(plan, changed, hints))
+                del changed[path]
+                self.assertFalse(prior_targets(plan, changed, hints))
+
+    def test_old_hint_is_not_shown_when_current_folder_has_too_many_candidates(self):
+        prefix = "_Review/NeedsIdentification/TV Shows/Aurora"
+        sub = prefix + "/unknown.srt"
+        files = [f"{prefix}/Aurora.S01E{n:02}.mkv" for n in range(1, 5)]
+        old = "Movies/Previous (2022)/Previous (2022).mkv"
+        index = snapshot(*files, existing=[old, sub])
+        signals = extract(index["rows"], {})
+        decisions = {p: episode(n=n) for n, p in enumerate(files, 1)}
+        plan, review = plan_library(index, signals, decisions, Catalog(), review_hints={sub: [old]})
+        self.assertEqual(plan["stats"]["proposed_moves"], 4)
+        self.assertEqual(review["items"][sub]["possible_video_targets"], [])
 
     def test_unverified_occupied_folder_cannot_be_merged(self):
         ix = snapshot(self.source, existing=[self.root + "/Season 01/Unrelated.S01E01.mkv"])

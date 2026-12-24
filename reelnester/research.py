@@ -151,12 +151,12 @@ def _seasons(signals, subjects, corrections, works):
             ):
                 continue
             seasons = [int(k) for k, v in work["seasons"].items() if v and int(k) > 0]
-            if sig.season is not None and work["seasons"].get(str(sig.season)):
-                yield ("season", ident, sig.season)
-                for alternate in sig.competing_seasons:
-                    if work["seasons"].get(str(alternate)):
-                        yield ("season", ident, alternate)
-            elif sig.season is None and sig.episode and len(seasons) <= INFER_SEASON_LIMIT:
+            if sig.season is not None:
+                # A missing or announced file season must not hide a real folder season.
+                for season in sorted({sig.season, *sig.competing_seasons}):
+                    if work["seasons"].get(str(season)):
+                        yield ("season", ident, season)
+            elif sig.episode and len(seasons) <= INFER_SEASON_LIMIT:
                 for season in seasons:
                     if work["seasons"][str(season)] >= sig.episode:
                         yield ("season", ident, season)

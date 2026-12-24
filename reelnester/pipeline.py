@@ -15,6 +15,7 @@ from .quality import POLICY
 from .report import render
 from .research import acquire
 from .resolve import resolve
+from .review import prior_targets
 from .signals import extract, in_review
 from .tree import digest, require
 
@@ -111,7 +112,14 @@ def calculate(index, bundle):
     quality = bundle.get("quality")
     require(quality is None or quality["policy"] == POLICY, "unknown version policy")
     plan, review = plan_library(
-        index, signals, decisions, catalog, evidence_id=digest(bundle), quality=quality
+        index,
+        signals,
+        decisions,
+        catalog,
+        evidence_id=digest(bundle),
+        quality=quality,
+        review_hints=bundle.get("review_hints"),
+        corrections=bundle["facts"]["corrections"],
     )
     reasons = {p: {str(k): v for k, v in d.rejected.items()} for p, d in decisions.items() if d.rejected}
     return Result(index, plan, review, reasons)
@@ -160,6 +168,8 @@ def _replay(index, bundle, settings):
     )
     if "quality" in bundle:
         replay["quality"] = bundle["quality"]
+    if "review_hints" in bundle:
+        replay["review_hints"] = bundle["review_hints"]
     require(digest(replay) == digest(bundle), "offline evidence differs from frozen acquisition")
     return calculate(index, replay)
 
@@ -182,11 +192,11 @@ def held_corrections(plan, bundle):
     }
 
 
-def baseline_inputs(db, index):
+def _baseline_context(db, index):
     """Preserve decisions only when the file is still at its verified location."""
     plan = repository.baseline_plan(db, index["baseline_run"])
     if not plan:
-        return None, {}
+        return None, {}, {}
     _, bundle = repository.evidence(db, plan["scan_id"], plan["evidence_id"])
     rows = index["rows"]
     inherited = {
@@ -194,7 +204,13 @@ def baseline_inputs(db, index):
         for path, ref in held_corrections(plan, bundle).items()
         if path in rows and fingerprint(rows[path]) == ref["fingerprint"]
     }
-    return _target_catalog(plan, bundle), inherited
+    hints = prior_targets(plan, rows, bundle.get("review_hints", {}))
+    return _target_catalog(plan, bundle), inherited, hints
+
+
+def baseline_inputs(db, index):
+    catalog, inherited, _ = _baseline_context(db, index)
+    return catalog, inherited
 
 
 def _pending(db, baseline_scan):
@@ -218,6 +234,9 @@ def _projected(result, bundle, settings):
     projected = _bundle(
         after, streams, catalog, bundle["aliases"], reviews, _offline(settings, bundle), bundle["web"]
     )
+    hints = prior_targets(result.plan, after["rows"], bundle.get("review_hints", {}))
+    if hints:
+        projected["review_hints"] = hints
     if "quality" in bundle:
         q = bundle["quality"]
         projected["quality"] = dict(
@@ -317,8 +336,10 @@ def run(command, settings, *, online=False, live=False, scan_id=None, evidence_i
         if command == "scan":
             return output
         if command in {"all", "fetch"}:
-            prior, inherited = baseline_inputs(db, index)
+            prior, inherited, hints = _baseline_context(db, index)
             acquired, stats = collect(index, settings, online, prior=prior, inherited=inherited)
+            if hints:
+                acquired["review_hints"] = hints
             evidence_id = repository.freeze(db, acquired)
             output["cache"] = stats
         eid, bundle = repository.evidence(db, index["scan_id"], evidence_id)

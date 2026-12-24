@@ -6,6 +6,7 @@ from pathlib import PurePosixPath as Path
 from .companions import propose
 from .layout import component, videos
 from .projection import validate
+from .quality import DUPLICATES
 from .review import checklist
 from .signals import AREA, TYPES, VIDEO, disc_members, eligible, in_review
 from .tree import digest, parent, path_key
@@ -62,12 +63,15 @@ def _pending(src, why, proof=(), *, stay=False):
 
 def _protected(path, row):
     system = row["change"] == "system"
-    return dict(
-        kind=row["kind"],
-        target=path,
-        status="system" if system else "keep",
-        reason="系统元数据" if system else "保留目录、特殊节点或非增量项",
-    )
+    reason = "保留目录、特殊节点或非增量项"
+    if system:
+        reason = "系统元数据"
+    elif row["kind"] == "file" and not in_review(path) and path.casefold().startswith("_review/"):
+        if path.casefold().startswith(DUPLICATES.casefold() + "/"):
+            reason = "副本区原位保留，本轮未核验主版"
+        else:
+            reason = "此复核分区不参与自动识别，原位保留"
+    return dict(kind=row["kind"], target=path, status="system" if system else "keep", reason=reason)
 
 
 def _empty_dirs(rows, entries):
@@ -152,7 +156,17 @@ def _assemble(rows, signals, decisions, catalog, quality):
     return entries, selections
 
 
-def plan_library(index, signals, decisions, catalog, *, evidence_id="", quality=None):
+def plan_library(
+    index,
+    signals,
+    decisions,
+    catalog,
+    *,
+    evidence_id="",
+    quality=None,
+    review_hints=None,
+    corrections=None,
+):
     rows = index["rows"]
     entries, selections = _assemble(rows, signals, decisions, catalog, quality)
     new_dirs = {
@@ -162,7 +176,7 @@ def plan_library(index, signals, decisions, catalog, *, evidence_id="", quality=
         for d in _ancestors(e["target"])
         if d not in rows
     }
-    review = checklist(rows, entries, signals)
+    review = checklist(rows, entries, signals, review_hints, corrections=corrections)
     file_counts = Counter(e["status"] for e in entries.values() if e["kind"] == "file")
     video_counts = Counter(entries[p]["status"] for p in signals)
     stats = dict(

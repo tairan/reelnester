@@ -97,6 +97,16 @@ class SelectionTests(unittest.TestCase):
                 self.assertNotEqual(plan["entries"][winner]["target"], self.stable)
             project(ix, plan)
 
+    def test_equal_sizes_and_probes_preserve_both_files_without_claiming_identity(self):
+        ix = snapshot(self.a, existing=[self.stable])
+        plan, _ = build(ix, {self.a: probe(), self.stable: probe()}, catalog=self.catalog)
+        self.assertIn("未判定内容相同", plan["selections"][self.stable]["reason"])
+        self.assertEqual(plan["entries"][self.a]["status"], "duplicate")
+        after = project(ix, plan)["rows"]
+        for path in (self.a, self.stable):
+            target = plan["entries"][path]["target"]
+            self.assertEqual(after[target]["inode"], ix["rows"][path]["inode"])
+
     def test_ambiguous_or_attached_incumbent_cannot_be_displaced(self):
         for existing in (
             [self.stable, self.stable[:-4] + ".en.srt"],

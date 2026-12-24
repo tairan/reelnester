@@ -194,10 +194,10 @@ def project(index, plan):
     for src, row in index["rows"].items():
         dst = plan["entries"][src]["target"]
         change = "system" if row["change"] == "system" else "unchanged"
-        # In-place holds outside the review area (e.g. disc members) still
-        # need attention. Projecting moves cannot approve those additions.
+        # Match the next baseline scan: unchanged files held outside the
+        # review area remain eligible for review, including disc members.
         if src == dst and plan["entries"][src]["status"] == "review" and not in_review(src):
-            change = row["change"]
+            change = "pending"
         rows[dst] = dict(deepcopy(row), change=change, previous=src, baseline_path=dst)
     for path in plan["create_dirs"]:
         rows[path] = {

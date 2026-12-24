@@ -136,6 +136,69 @@ class EpisodePolicy(unittest.TestCase):
         self.episodes[1, 2] = episode_list(2, [41, 42, 43, 44])
         self.assertFalse(any(d.media for d in run(signals, self.provider)))
 
+    def test_empty_file_season_still_checks_the_folder_without_renumbering(self):
+        signals = batch("_Review/NeedsIdentification/TV Shows/Aurora/S02/S03E01.mkv", (64,))
+        for counts in ({"2": 4}, {"2": 4, "3": 0}):
+            with self.subTest(counts=counts):
+                store = MemoryStore([feature(seasons=counts)], self.episodes)
+                decision = run(signals, store)[0]
+                self.assertIn(("season", 1, 2), store.requested)
+                self.assertNotIn(("season", 1, 3), store.requested)
+                self.assertIsNone(decision.media)
+                self.assertIn("季目录", decision.reason)
+                proof = " ".join(decision.evidence)
+                for detail in ("S03E01", "S02E01", "64 分钟"):
+                    self.assertIn(detail, proof)
+
+    def test_missing_alternate_table_does_not_manufacture_episode_evidence(self):
+        signals = batch("TV Shows/Aurora/S02/S03E01.mkv", (64,))
+        store = MemoryStore([feature(seasons={"2": 4})])
+        decision = run(signals, store)[0]
+        self.assertIsNone(decision.media)
+        self.assertIn("季目录", decision.reason)
+        self.assertNotIn("64 分钟", " ".join(decision.evidence))
+
+    def test_out_of_range_without_an_alternate_season_stays_out_of_range(self):
+        signals = batch("TV Shows/Aurora/S02/S02E100.mkv", (64,))
+        decision = run(signals, self.provider)[0]
+        self.assertIsNone(decision.media)
+        self.assertEqual(decision.reason, "季集号超出 TMDB 范围")
+
+    def test_duration_mismatch_includes_the_reference_and_measurement(self):
+        signals = batch("_Review/NeedsIdentification/TV Shows/未分类/Season 02/Aurora.S02E01.mp4", (21,))
+        store = MemoryStore([feature(seasons={"2": 4})], {(1, 2): episode_list(2, [30] * 4)})
+        decision = run(signals, store)[0]
+        self.assertIsNone(decision.media)
+        self.assertEqual(decision.reason, "分集时长不符")
+        for detail in ("S02E01", "1260 秒", "30 分钟"):
+            self.assertIn(detail, " ".join(decision.evidence))
+
+    def test_episode_length_tolerance_is_inclusive_in_both_directions(self):
+        for minutes, allowance in ((28, 240), (35, 252), (36, 259), (50, 360), (60, 432)):
+            store = MemoryStore([feature(seasons={"1": 1})], {(1, 1): episode_list(1, [minutes])})
+            for direction in (-1, 1):
+                for excess in (0, 1):
+                    seconds = minutes * 60 + direction * (allowance + excess)
+                    with self.subTest(minutes=minutes, seconds=seconds):
+                        signals = batch("TV Shows/Aurora/Season 01/Aurora.S01E01.mp4", (minutes,))
+                        signal = next(iter(signals.values()))
+                        measured = replace(signal, stream={"seconds": seconds})
+                        decision = run({signal.path: measured}, store)[0]
+                        if excess:
+                            self.assertIsNone(decision.media)
+                            self.assertEqual(decision.reason, "分集时长不符")
+                        else:
+                            self.assertIsNotNone(decision.media)
+
+    def test_episode_correction_preserves_source_and_cannot_bypass_duration(self):
+        signals = batch("TV Shows/Aurora/Season 02/Aurora.S02E01.mp4", (21,))
+        path = next(iter(signals))
+        ref = dict(kind="tv", id=1, season=2, episode=1, source="checked end credits")
+        decision = run(signals, self.provider, corrections={path: ref})[0]
+        self.assertIsNone(decision.media)
+        self.assertEqual(decision.reason, "分集时长不符")
+        self.assertIn(ref["source"], decision.evidence)
+
     def test_invalid_neighbours_cannot_prove_an_identity(self):
         signals = batch("TV Shows/Aurora/Season 02/Aurora.S01E{:02}.mp4")
         for path in list(signals)[1:]:
@@ -150,6 +213,39 @@ class EpisodePolicy(unittest.TestCase):
 class IdentityPolicy(unittest.TestCase):
     def setUp(self):
         self.signals = batch("_Incoming/Aurora.2020.mkv", minutes=[110])
+
+    def test_movie_length_tolerance_is_inclusive_in_both_directions(self):
+        signal = next(iter(self.signals.values()))
+        for minutes, allowance in ((70, 360), (80, 384), (81, 388), (90, 432)):
+            store = MemoryStore([feature(runtime=minutes)])
+            for direction in (-1, 1):
+                for excess in (0, 1):
+                    seconds = minutes * 60 + direction * (allowance + excess)
+                    with self.subTest(minutes=minutes, seconds=seconds):
+                        measured = replace(signal, stream={"seconds": seconds})
+                        decision = run({signal.path: measured}, store)[0]
+                        if excess:
+                            self.assertIsNone(decision.media)
+                            self.assertIn("影片时长不符", decision.reason)
+                        else:
+                            self.assertIsNotNone(decision.media)
+
+    def test_missing_movie_year_lists_matching_candidates_without_selecting_them(self):
+        signals = batch("_Review/NeedsIdentification/Movies/Aurora/Aurora.mp4", (96,))
+        store = MemoryStore(
+            [
+                feature(ident=1, year="1993", runtime=103),
+                feature(ident=2, year="2011", runtime=100),
+                feature("North", ident=3, year="2020", runtime=96),
+            ]
+        )
+        decision = run(signals, store)[0]
+        self.assertIsNone(decision.media)
+        self.assertEqual(decision.reason, "电影缺少年份或权威标识")
+        proof = " ".join(decision.evidence)
+        self.assertIn("1993", proof)
+        self.assertIn("2011", proof)
+        self.assertNotIn("North", proof)
 
     def test_all_aliases_evaluated_regardless_of_provider_order(self):
         works = [
@@ -328,7 +424,10 @@ class IdentityPolicy(unittest.TestCase):
             ],
             {(1, 1): episode_list(1, [43]), (2, 1): episode_list(1, [0])},
         )
-        self.assertIsNone(run(sig, store)[0].media)
+        decision = run(sig, store)[0]
+        self.assertIsNone(decision.media)
+        self.assertIn("发行顺序", decision.reason)
+        self.assertIn("43 分钟", " ".join(decision.evidence))
 
     def test_explicitly_documented_cut_requires_release_runtime(self):
         store = MemoryStore([feature(runtime=94)])
@@ -336,6 +435,17 @@ class IdentityPolicy(unittest.TestCase):
         ref = dict(kind="movie", id=1, source="Local edition label", edition="Extended", minutes=110)
         self.assertIsNotNone(run(self.signals, store, corrections={p: ref})[0].media)
         self.assertIsNone(run(self.signals, store, corrections={p: dict(ref, minutes=117)})[0].media)
+
+    def test_movie_reference_does_not_hide_an_unverified_longer_cut(self):
+        signals = batch("_Review/NeedsIdentification/Movies/Aurora/Aurora.mp4", (227,))
+        path = next(iter(signals))
+        store = MemoryStore([feature(runtime=194)])
+        ref = dict(kind="movie", id=1, source="checked copyright frame")
+        decision = run(signals, store, corrections={path: ref})[0]
+        self.assertIsNone(decision.media)
+        self.assertIn("时长不符", decision.reason)
+        for detail in (ref["source"], "13620 秒", "194 分钟"):
+            self.assertIn(detail, " ".join(decision.evidence))
 
     def test_evidence_order_independent_of_json_key_order(self):
         signals = batch("_Incoming/Zulu.Alpha.2020.mkv", minutes=[110])

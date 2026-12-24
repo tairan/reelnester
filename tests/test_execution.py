@@ -75,6 +75,74 @@ class Execution(unittest.TestCase):
         self.assertEqual(read(path / "receipt.json"), applied)
         self.assertEqual(read(path / "rollback.json"), undone)
 
+    def preview_unbound_subtitle(self):
+        source = "_Incoming/Box/Leaf/Blue.Observatory.2020.mp4"
+        side = "_Incoming/Box/Leaf/Subs/2_English.srt"
+        (self.root / side).parent.mkdir()
+        (self.root / side).write_text("Subtitle for verification")
+        self.action("all")
+        entries = read(self.state / "plan.json")["entries"]
+        movie, pending = entries[source]["target"], entries[side]["target"]
+        self.assertEqual(
+            read(self.state / "review.json")["items"][side]["possible_video_targets"], [movie]
+        )
+        self.assertEqual(entries[side]["status"], "review")
+        return movie, side, pending
+
+    def test_review_hint_survives_a_move_but_never_binds_or_follows_a_replacement(self):
+        movie, side, pending = self.preview_unbound_subtitle()
+        self.assertNotEqual(side, pending)
+        proof = self.action("preflight")
+        applied = self.action("apply", "--fingerprint", proof["fingerprint"])
+
+        def preview():
+            result = self.action("all", "--baseline-scan", applied["baseline_scan"])
+            self.assertTrue(result["verification"]["ok"])
+            report = read(self.state / "review.json")["items"][pending]
+            self.assertEqual(report["target"], pending)
+            return report
+
+        item = preview()
+        self.assertEqual(item["possible_video_targets"], [movie])
+        self.assertIn("尚未绑定", item["check"])
+        self.assertIn("上次", item["check"])
+        self.assertEqual(read(self.state / "changes.json")["changes"], {})
+        self.assertEqual(
+            read(self.state / "projected/review.json")["items"][pending]["possible_video_targets"],
+            [movie],
+        )
+        video = self.root / movie
+        prior = video.stat()
+        replacement = self.base / "replacement"
+        replacement.write_bytes(b"x" * prior.st_size)
+        os.utime(replacement, ns=(prior.st_atime_ns, prior.st_mtime_ns))
+        replacement.replace(video)
+        self.assertNotEqual(video.stat().st_ino, prior.st_ino)
+        self.assertEqual(preview()["possible_video_targets"], [])
+        video.unlink()
+        self.assertEqual(preview()["possible_video_targets"], [])
+
+    def test_in_place_review_retains_a_hint_only_while_the_subtitle_is_unchanged(self):
+        (self.root / "_Review").write_text("occupied")
+        movie, side, pending = self.preview_unbound_subtitle()
+        self.assertEqual(side, pending)
+
+        def check_hint(expected):
+            for folder in (self.state, self.state / "projected"):
+                item = read(folder / "review.json")["items"][side]
+                self.assertEqual(item["possible_video_targets"], expected)
+                self.assertEqual(item["target"], side)
+
+        check_hint([movie])
+        proof = self.action("preflight")
+        applied = self.action("apply", "--fingerprint", proof["fingerprint"])
+        self.action("all", "--baseline-scan", applied["baseline_scan"])
+        check_hint([movie])
+        (self.root / side).write_text("a different subtitle")
+        self.action("all", "--baseline-scan", applied["baseline_scan"])
+        check_hint([])
+        self.assertEqual(read(self.state / "changes.json")["changes"], {})
+
     def test_apply_requires_explicit_confirmation_and_current_preview(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             main(["apply", "--config", str(self.config)])
@@ -213,6 +281,33 @@ class Execution(unittest.TestCase):
         self.assertIn("corrections", self.action("apply", "--fingerprint", proof["fingerprint"], code=2))
         self.assertEqual(self.files(), self.before)
         self.assertEqual(self.action("status")["state"], "empty")
+
+    def test_rejected_corrections_use_the_reviewed_media_kind_in_instructions(self):
+        from reelnester.catalog import fingerprint
+
+        rows = read(self.state / "index.json")["rows"]
+        movie = "_Incoming/Box/Leaf/Blue.Observatory.2020.mp4"
+        episode = "_Incoming/Night.Ferry.S01E01.mkv"
+        refs = {
+            movie: dict(kind="tv", id=901, season=1, episode=2),
+            episode: dict(kind="movie", id=902, edition="Extended", minutes=95),
+        }
+        for path, ref in refs.items():
+            ref.update(fingerprint=fingerprint(rows[path]), source="checked title card")
+        write(self.base / "corrections.json", refs)
+        self.config.write_text(self.config.read_text() + 'corrections = "corrections.json"\n')
+        self.assertTrue(self.action("all")["verification"]["ok"])
+        items = read(self.state / "review.json")["items"]
+        projected = read(self.state / "projected/review.json")["items"]
+        for path, reason, instruction in (
+            (movie, "季集号超出 TMDB 范围", "分集编号"),
+            (episode, "发行版本片长无法核实", "电影编号"),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(items[path]["reason"], reason)
+                self.assertIn(instruction, items[path]["check"])
+                self.assertIn(instruction, projected[items[path]["target"]]["check"])
+        self.assertEqual(self.files(), self.before)
 
     def test_recovery_rejects_wrong_state_before_moving_anything(self):
         proof = self.action("preflight")
