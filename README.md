@@ -23,13 +23,28 @@ mise run demo
 
 复制 [本地示例](examples/local.toml) 或 [SSH 示例](examples/ssh.toml) 为私有的 `library.toml`。填写媒体根目录和独立的本地状态目录。已有整理成果时，先按[增量说明](docs/usage.md#增量处理)建立基线。
 
+默认从本地缓存读取 TMDB 资料。首次整理或缓存不足时，可直接[用 TMDB 自动识别](#用-tmdb-自动识别)电影和剧集。
+
 ```sh
 umask 077
 mise run preview -- --config ./library.toml
 mise run verify -- --config ./library.toml --live
 ```
 
-1. 查看 `verification.json`。程序会离线重放决策、模拟整理后的下一轮扫描，并核对现场。默认只用本地缓存。缓存缺失会增加待复核项，使用 TMDB 前请阅读[在线检索与隐私说明](docs/usage.md#在线检索)。
+### 用 TMDB 自动识别
+
+将 [TMDB API 设置](https://www.themoviedb.org/settings/api)中的 **API Read Access Token** 设为环境变量 `TMDB_ACCESS_TOKEN`，或[配置 SOPS](docs/usage.md#在线检索)。两者同时配置时优先使用 SOPS。
+
+加上 `--online` 后，ReelNester 只在缺少缓存时向 TMDB 发送候选片名、年份或作品标识等信息，不上传视频。
+
+```sh
+umask 077
+mise run preview -- --config ./library.toml --online
+```
+
+### 核对预览
+
+1. 查看状态目录中的 `verification.json`。除 `ok=true` 外，还要确认 `unavailable` 和 `projected_unavailable` 均为 `0`。若有查询失败，可改用联网预览，或检查令牌和网络后重试。
 2. 打开 `review.html` 查看去向和理由。启用 `best_version = true` 后，程序按作品、季集和剪辑版本分组，再用实测技术指标选主版。其余版本单独保存在 `_Review/Duplicates`。信息不足的文件进入 `_Review/NeedsIdentification`，原盘保持结构。
 3. 确认 `changes.json` 和 `selections.json`。需要实际移动时，先备份、暂停媒体库写入，再按[执行与恢复](docs/execution.md)预检、应用和验收。预览通过只说明清单与证据一致，识别结果仍可能有误。
 
