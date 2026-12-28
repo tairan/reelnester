@@ -18,12 +18,12 @@
 在 macOS 或 Linux 的公开源码根目录运行，需 Python 3.11+（含 SQLite）和支持硬链接、文件锁及目录同步的可写本地 POSIX 临时卷。wheel 不含测试程序。无需媒体、凭据、网络或 FFmpeg。每次选用新的输出目录。
 
 ```sh
-python -B -m tests.benchmark --out build/benchmark
+PYTHONIOENCODING=utf-8 python -B -m tests.benchmark --out build/benchmark
 python -B -m tests.release_benchmark --out build/release-check
 python -B -m tests.release_benchmark --out build/target-check --require-targets
 ```
 
-依次预期退出 **0、0、2**。前两次退出 0 表示评测完整且安全检查通过。第三次同时检查全部目标，未达或证据不足时退出 2。评测不完整或安全检查失败时退出 1，盲测复用已有目录也会退出 1。查看各目录的 `results.md` 和 `results.json`，本轮盲测为 `release_ready=false`。
+依次预期退出 **0、0、2**。首条命令指定 UTF-8，避免旧基准在 ASCII 环境中打印中文时报错。前两次退出 0 表示评测完整且安全检查通过。第三次同时检查全部目标，未达或证据不足时退出 2。评测不完整或安全检查失败时退出 1，盲测复用已有目录也会退出 1。查看各目录的 `results.md` 和 `results.json`，本轮盲测为 `release_ready=false`。
 
 ## 按里程碑查验
 
