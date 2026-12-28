@@ -59,6 +59,8 @@ mise run refresh -- --config ./intake.toml --policy ./arrivals.toml --servers ./
 
 四端均只发送一次固定的 POST，不转发至代理或重定向目标。[Plex](https://developer.plex.tv/pms/) 请求 `/library/sections/{sectionId}/refresh`，[Jellyfin](https://github.com/jellyfin/jellyfin/blob/master/Jellyfin.Api/Controllers/LibraryController.cs) 请求 `/Library/Refresh`，[Emby](https://dev.emby.media/reference/RestAPI/LibraryService/postLibraryRefresh.html) 请求 `/emby/Library/Refresh`，[Kodi](https://kodi.wiki/view/JSON-RPC_API/v13.2000.0#VideoLibrary.Scan) 通过 `/jsonrpc` 请求 `VideoLibrary.Scan`。
 
+Emby 接受空响应的 [200](https://dev.emby.media/reference/RestAPI/LibraryService/postLibraryRefresh.html) 或 [204](https://emby.media/community/topic/83613-swagger-address-issues-with-reverse-proxy/)。两种回执均会阻止重复扫描。若旧版留下 `unknown`，重试前先查看服务日志。
+
 ## 复跑与覆盖边界
 
 源码或导出源码中安装 Python 3.11 以上、FFmpeg 和 ffprobe。在可加锁的本地临时卷运行，正常情况均退出 0。无需 TMDB 或服务端账号。

@@ -5,6 +5,8 @@ import hashlib
 import os
 import shutil
 import stat
+import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -52,9 +54,26 @@ def _directory(fd, gid, *, created=False):
     info = os.fstat(fd)
     require(info.st_gid == gid, "library directory must inherit copy_read_gid")
     if created:
-        os.fchmod(fd, 0o750 | (info.st_mode & stat.S_ISGID))
+        require(stat.S_IMODE(info.st_mode) & ~stat.S_ISGID == 0o750, "unexpected library mode")
         os.fsync(fd)
-    require(os.fstat(fd).st_mode & 0o050 == 0o050, "library group needs directory read and search")
+    require(info.st_mode & 0o050 == 0o050, "library group needs directory read and search")
+
+
+def _shared_mkdir(fd, part):
+    """A single mkdir must be resumable even if the caller's umask is 077."""
+    # Isolate the umask from other threads. Keep the name out of the process list
+    # and operate relative to the pinned parent, never chmod an existing directory.
+    script = "import os, sys\nos.mkdir(sys.stdin.buffer.read(), 0o750, dir_fd=int(sys.argv[1]))"
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", script, str(fd)],
+        pass_fds=(fd,),
+        input=os.fsencode(part),
+        umask=0o027,
+        env={},
+        stderr=subprocess.DEVNULL,
+    )
+    if result.returncode:
+        raise OSError("could not create library directory")
 
 
 def _validate(job):
@@ -120,14 +139,20 @@ def _parent(job, item, key, *, create=False, preview=False):
             if index == len(parts) - 1:
                 yield folder, part
                 return
+            if not aliases and gid is not None and (preview or create) and sys.platform == "linux":
+                require(
+                    gid == os.getegid() or os.fstat(folder).st_mode & stat.S_ISGID,
+                    "use copy_read_gid as the primary group or setgid on the library directory",
+                )
             if not aliases and preview:
                 _writable(folder)
                 yield None, None
                 return
             if not aliases and create:
-                # Start private also for review trees. Only library directories
-                # with a verified group may be opened to the reader below.
-                os.mkdir(part, 0o700 if "copy_read_gid" in job else 0o777, dir_fd=folder)
+                if gid is not None:
+                    _shared_mkdir(folder, part)
+                else:
+                    os.mkdir(part, 0o700 if "copy_read_gid" in job else 0o777, dir_fd=folder)
                 os.fsync(folder)
             child = os.open(part, _DIRECTORY, dir_fd=folder)
             os.close(folder)

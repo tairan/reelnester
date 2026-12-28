@@ -232,6 +232,16 @@ class ProtocolTests(unittest.TestCase):
             self.http.reply = status, body
             self.assertEqual(server_protocol.send(target), "unknown")
 
+    def test_only_jellyfin_and_emby_accept_empty_204(self):
+        for kind in ("plex", "kodi", "emby", "jellyfin"):
+            with self.subTest(kind=kind):
+                target = self.target(kind)
+                self.http.reply = 204, b"wrong endpoint"
+                self.assertEqual(server_protocol.send(target), "unknown")
+                self.http.reply = 204, b""
+                expected = "accepted" if kind in ("emby", "jellyfin") else "unknown"
+                self.assertEqual(server_protocol.send(target), expected)
+
     def test_kodi_requires_matching_rpc_receipt(self):
         target = self.target("kodi")
         for body, expected in (

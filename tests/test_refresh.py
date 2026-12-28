@@ -238,6 +238,17 @@ class RefreshTests(unittest.TestCase):
         self.addCleanup(http.shutdown)
         return http, entry(kind, f"http://127.0.0.1:{http.server_port}")
 
+    def test_empty_emby_204_is_a_receipt_not_an_invitation_to_retry(self):
+        self.finish()
+        server, config = self.service("emby", 204)
+        self.servers.write_text(config)
+        self.send.side_effect = self.real_send
+        with patch.dict(os.environ, RN_FAKE="synthetic-only"):
+            self.assertEqual(self.invoke("--send")["servers"][0]["state"], "accepted")
+            for flag in ("--retry", "--send"):
+                self.assertFalse(self.invoke(flag)["servers"][0]["attempted"])
+        self.assertEqual([r[0] for r in server.requests], ["/emby/Library/Refresh"])
+
     def test_real_cli_one_failure_and_one_acceptance_do_not_repeat_file_changes(self):
         self.finish()
         roots = [self.library, self.base / "intake"]

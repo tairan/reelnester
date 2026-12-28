@@ -143,6 +143,27 @@ class Transfer(unittest.TestCase):
         self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
         self.assertEqual(list(folder.iterdir()), [])
 
+    def test_shared_directory_creation_can_resume_before_parent_sync(self):
+        self.target.chmod(0o2750)
+        self.job["copy_read_gid"] = self.target.stat().st_gid
+        parent = self.target / "Movies"
+        mask = os.umask(0o077)
+        try:
+            # Terminate the attempt between mkdir and the next durability checkpoint.
+            with patch("os.fsync", side_effect=Interrupted), self.assertRaises(Interrupted):
+                self.run_job()
+            self.assertEqual(list(parent.iterdir()), [])
+            identity = parent.stat().st_ino
+            self.job = self.latest
+            self.run_job()
+            self.assertEqual(os.umask(0o077), 0o077)
+        finally:
+            os.umask(mask)
+        self.assertEqual(parent.stat().st_ino, identity)
+        self.assertEqual(parent.stat().st_mode & 0o777, 0o750)
+        self.assert_success("copy")
+        self.run_job(save=lambda _: self.fail("repeated transfer"))
+
     def test_shared_copy_excludes_duplicates(self):
         self.target.chmod(0o750)
         self.job["copy_read_gid"] = self.target.stat().st_gid

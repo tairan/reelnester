@@ -16,6 +16,7 @@ from .tree import digest, require
 _TIMEOUT = 10
 _MAX_CONFIG = 65536
 _MAX_RESPONSE = 16384
+_SUCCESS = {"plex": (200,), "jellyfin": (204,), "emby": (200, 204), "kodi": (200,)}
 _FIELDS = {
     "plex": {"token_env", "section"},
     "jellyfin": {"token_env"},
@@ -119,7 +120,7 @@ def _request(server, credential):
 def _outcome(kind, response):
     if 400 <= response.status < 500 and response.status != 408:
         return "failed"
-    if response.status != (204 if kind == "jellyfin" else 200):
+    if response.status not in _SUCCESS[kind]:
         return "unknown"
     # http.client never reads a 204 body, even if the peer declared one.
     if response.status == 204 and (
