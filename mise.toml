@@ -70,6 +70,10 @@ run = "python -m reelnester audit"
 description = "Export one reviewed fixed offset as a separate SRT outside the library"
 run = "python -m reelnester subtitle-copy"
 
+[tasks.metadata]
+description = "Preview or export NFO and poster candidates outside the library"
+run = "python -m reelnester metadata"
+
 [tasks.preflight]
 description = "Validate the live source and print the execution fingerprint"
 run = "python -m reelnester preflight"

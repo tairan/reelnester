@@ -11,6 +11,7 @@ from .tree import norm, require
 _OUTPUTS = (
     "audit",
     "subtitle-copies",
+    "metadata",
     "projected",
     "repeat",
     "cache",
