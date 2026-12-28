@@ -1,17 +1,8 @@
 """Backtest frozen alternatives. Only an explicit matching approval replaces a preview."""
 
-from . import execution, inventory, pipeline, policy_compare, policy_report, policy_rules, repository
-from .io import check_database, read, write, write_text
+from . import inventory, pipeline, policy_compare, policy_report, policy_rules, repository, review_trial
+from .io import check_database
 from .tree import digest, require
-
-
-def _check_source(db, settings, index, plan, bundle):
-    execution.check_inputs(db, settings, index, plan, bundle, reviewing=True)
-    verification = pipeline.verify(db, settings, live=True, publish=False)
-    require(
-        verification["plan_id"] == plan["plan_id"] and verification["ok"],
-        "preview or live source changed, regenerate and review first",
-    )
 
 
 def _snapshot(settings, index, base, bundle, rules, audit, truth):
@@ -53,37 +44,6 @@ def _snapshot(settings, index, base, bundle, rules, audit, truth):
     except ValueError as exc:
         report["blockers"].append(dict(code="validation", source="", reason=str(exc)))
     return report, result, proposed
-
-
-def _publish(db, settings, prior, bundle, result):
-    active = read(settings.state / "plan.json")
-    require(active == prior, "active preview changed, repeat the trial")
-    require(inventory.verify(result.index, settings.source)["ok"], "source changed during policy review")
-    verification = pipeline.publish_revision(db, settings, bundle, result, "policy")
-    return dict(
-        mode="dry-run",
-        ok=verification["ok"],
-        plan_id=result.plan["plan_id"] if verification["ok"] else prior["plan_id"],
-        previous_plan_id=prior["plan_id"],
-        verification=verification,
-    )
-
-
-def _restore(db, settings, index, plan, requested):
-    require(
-        requested == plan["plan_id"] and "policy" in plan,
-        "expected the active policy plan ID",
-    )
-    policy = plan["policy"]
-    _, original = repository.evidence(db, index["scan_id"], policy["base_evidence_id"])
-    result = pipeline._replay(index, original, settings)
-    require(
-        result.plan["plan_id"] == policy["base_plan_id"]
-        and result.plan == repository.load_plan(db, policy["base_plan_id"]),
-        "original policy inputs no longer reproduce the preview",
-    )
-    response = _publish(db, settings, plan, original, result)
-    return dict(response, reverted=response["ok"])
 
 
 def _trial(db, settings, index, plan, bundle, rules, history, truth):
@@ -129,43 +89,21 @@ def command(settings, *, rules=None, history=(), truth=None, enable=None, revert
     with repository.catalog_db(path) as db:
         index, plan, bundle = pipeline.published(db, state)
         require("batch_review" not in plan, "clear the batch review before changing policy")
-        _check_source(db, settings, index, plan, bundle)
+        require("feedback" not in plan, "revert the active feedback rule before changing policy")
+        review_trial.check_source(db, settings, index, plan, bundle)
         if revert is not None:
-            return _restore(db, settings, index, plan, revert)
+            return review_trial.restore(db, settings, index, plan, revert, "policy")
         require("policy" not in plan, "revert the active policy before testing another")
         report, result, proposed = _trial(db, settings, index, plan, bundle, recipe, history, truth)
-        folder = state / "policy"
-        require(not folder.is_symlink(), "unsafe policy output")
-        fingerprint = report["fingerprint"]
-        data = folder / f"{fingerprint}.json"
-        page = folder / f"{fingerprint}.html"
-        response = dict(
-            mode="dry-run",
-            ok=report["ok"],
-            plan_id=plan["plan_id"],
-            enabled=False,
-            candidate_id=report["snapshots"][0]["candidate_id"],
-            fingerprint=fingerprint,
-            blocked=report["blocked"],
-            report=str(data),
-            page=str(page),
+        return review_trial.offer(
+            db,
+            settings,
+            plan,
+            "policy",
+            report,
+            policy_report.render(report),
+            report["snapshots"][0]["candidate_id"],
+            proposed,
+            result,
+            enable,
         )
-        markup = policy_report.render(report)
-        if enable is None:
-            write_text(page, markup)
-            write(data, report)
-            return response
-        require(
-            enable == fingerprint
-            and data.is_file()
-            and not data.is_symlink()
-            and read(data) == report
-            and page.is_file()
-            and not page.is_symlink()
-            and page.read_bytes() == markup.encode("utf-8"),
-            "missing or stale policy trial, review the latest report first",
-        )
-        if report["ok"]:
-            response.update(_publish(db, settings, plan, proposed, result))
-            response["enabled"] = response["ok"]
-        return response

@@ -62,6 +62,10 @@ run = "python -m reelnester batch-review"
 description = "Backtest scoped quality and naming preferences on frozen plans"
 run = "python -m reelnester policy"
 
+[tasks.feedback]
+description = "Backtest one TV alias learned from reviewed episodes"
+run = "python -m reelnester feedback"
+
 [tasks.scan]
 description = "Save a recursive inventory without moving media"
 run = "python -m reelnester scan"

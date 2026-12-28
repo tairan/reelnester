@@ -30,6 +30,7 @@ apply      worker journal → staged moves → full audit → explicit baseline
 | `picture`、`picture_pairs`、`picture_signal`、`picture_metrics` | 对已核双版本和音画直接匹配的交集[提取正文画质证据](picture.md)，重放无参考判断与设备偏好 | 用未对齐画面判优、覆写策略或授予执行权限 |
 | `remux`、`remux_packets`、`remux_media`、`remux_store` | [独立 MKV](remux.md) 绑定当前双版本预览、原件身份及摘要、轨序和逐包证据。完整解码后只发布私有副本 | 跨剪辑补偿时间、重编码、替换主版或复用归档授权 |
 | `clues`、`clue_*` | 对指定复核项从[本地画面、字幕和语音](clues.md)提取片名命中，绑定原计划和模型，离线重放候选 | 外发素材、推断季集或用模型更改归档决定 |
+| `feedback`、`feedback_*`、`review_trial` | 用同一快照的人工校正提取[限定剧集别名](feedback.md)，独立标注只参与评测。与选版策略共用试算、批准和回退边界 | 改写全局别名、逐集更正、季集顺序或直接授权移动 |
 | `execution` | 复查当前校正、组装执行清单，复扫并绑定已验收基线 | 信任单独导出的 JSON，跳过重放 |
 | `worker` | 目标机日志、批次锁、同卷暂存、独占链接、恢复和回滚 | 覆盖已有目的地或擅自认领未登记目录 |
 | `tree`、`projection` | 校验每个节点和目标，构建独立虚拟树 | 改动原始索引或媒体 |

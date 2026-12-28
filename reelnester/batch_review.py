@@ -106,6 +106,7 @@ def command(settings, *, decisions=None, allow_ssh=False):
     require(db_path.is_file(), "missing preview, run all first")
     with repository.catalog_db(db_path) as db:
         index, plan, bundle = pipeline.published(db, folder)
+        require("feedback" not in plan, "revert the active feedback rule before batch review")
         if request is not None:
             require(request["plan_id"] == plan["plan_id"], "stale decision file, reopen batch review")
         verification = pipeline.verify(db, settings, live=True)

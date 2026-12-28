@@ -281,6 +281,7 @@ def plan_library(
     choices=None,
     batch_review=None,
     policy=None,
+    feedback=None,
     policy_holds=None,
 ):
     check_naming(naming)
@@ -370,6 +371,8 @@ def plan_library(
         plan["batch_review"] = batch_review
     if policy:
         plan["policy"] = policy
+    if feedback:
+        plan["feedback"] = feedback
     validate(index, plan)
     plan["plan_id"] = digest(plan)
     return plan, dict(plan_id=plan["plan_id"], items=review)
