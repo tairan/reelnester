@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 
 from .catalog import title_key, work_key, work_titles
+from .signals import disc_members
 from .tree import digest
 
 # Fetch the first page and bound the cost of ambiguous/common names explicitly.
@@ -162,8 +163,14 @@ def _seasons(signals, subjects, corrections, works):
                         yield ("season", ident, season)
 
 
-def active_corrections(signals, corrections):
-    return {p: r for p, r in (corrections or {}).items() if p in signals and not signals[p].blocked}
+def active_corrections(signals, corrections, rows=None):
+    """Freeze disc notes as local constraints, never as per-clip provider requests."""
+    notes = corrections or {}
+    active = {p: r for p, r in notes.items() if p in signals and not signals[p].blocked}
+    if rows is not None and notes.keys() - active.keys():
+        members = disc_members(rows)
+        active.update((p, r) for p, r in notes.items() if p in members)
+    return active
 
 
 def acquire(signals, store, catalog, *, aliases=None, corrections=None, web=False):

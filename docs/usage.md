@@ -25,7 +25,7 @@ python3 -m reelnester all --root ./library --state ./preview --baseline-scan SCA
 | `Books`、`X-Art`、其他 `_Review` 分区、系统目录、隐藏路径 | 保留在索引中，排除自动整理 |
 | 已消失的路径 | 写入 `index.json` 的 `missing`，不发起删除 |
 | 软链接和特殊节点 | 记录节点，扫描不跟随链接 |
-| 原盘目录 BDMV、VIDEO_TS 及同盘资源 | 保留结构，新增或待定成员在原位复核 |
+| 蓝光、DVD、ISO 及同盘资源 | 按[整盘](#原盘与随盘资源)核对身份和目的地，无法确认时原位复核 |
 
 普通文件按类型、inode、字节数和纳秒修改时间比较。移动推断要求原路径消失，身份在前后各出现一次。目录按类型和 inode 比较。跨设备挂载、换盘或连接别名变更可能使旧基线不可用。先确认挂载正常，再为新来源独立建库。
 
@@ -78,6 +78,28 @@ python3 -m reelnester all --config ./library.toml --online
 参考 [ssh.toml](../examples/ssh.toml)。`host` 是已有 SSH 主机别名，`root` 是远端绝对路径，`state` 始终在本机。应预先用可信的主机指纹建立非交互 SSH 连接，远端需有 Python 3.8 或更高版本，可执行 `python3 -B -`。预览可使用只读账号，实际移动需要相应目录和日志权限。远端无需安装 ReelNester。SSH 盘点和 `--live` 会访问远端，即使没有启用外部检索。
 
 如果同一目录另有本机挂载，可把 `probe_root` 设为挂载路径，并启用 `probe`。跨挂载使用相对路径、大小和 100 纳秒精度的时间比对，无法证明两个不同挂载一定指向相同内容。不要混用不同媒体库。没有本地挂载时关闭 `probe`、`best_version` 和 `compare_content`。
+
+## 原盘与随盘资源
+
+先确认电影盘使用独立目录，保留原有目录名和文件名。例如下面的两张 DVD 共用一份作品说明。每张盘都保留自己的菜单、视频和空音频目录。
+
+```text
+_Incoming/August (2020)/
+  movie.nfo
+  Disc 1/VIDEO_TS/VIDEO_TS.IFO
+  Disc 1/VIDEO_TS/VTS_01_0.IFO
+  Disc 1/VIDEO_TS/VTS_01_1.VOB
+  Disc 1/AUDIO_TS/
+  Disc 2/VIDEO_TS/…
+  Disc 2/AUDIO_TS/
+```
+
+- 身份取自专属的电影 NFO。核对 `title`、`year` 和唯一的正数 `tmdbid`。片名与年份须符合盘名，且与已有档案及本轮已知作品信息一致。只有盘名时仍需复核。相同作品的连续编号多盘按一套判断。编号缺失、格式混用或出现矛盾标识时，先原位核对。相邻的其他电影和剧集各自处理。
+- 蓝光保留 `BDMV` 下的播放列表、片段和其他结构以及同盘证书。DVD 保留 `VIDEO_TS` 与 `AUDIO_TS`。ISO 整文件处理，使用同名 NFO，例如 `September (2020).iso` 配 `September (2020).nfo`。程序不挂载镜像，不解析菜单或验证能否播放。
+- 专盘的 `Extras`、`Trailers`、`Samples` 等按角色列出。不要把单个分片的大小或时长当作正片依据。只有所有成员都是新增、修改或已移动文件，且有独立可用的作品目录时才可自动归档。身份未知、结构不全、成员仍在下载、受保护、明确要求保留或目标冲突时，整组留在原位。待审盘不会因为邻片移走而自动放行。核实范围和身份后，将完整原盘单独放入空的收件目录再预览。
+- 待复核页按组列一项，搜索成员路径可以找到整组。展开查看各成员及角色。指纹只标识当前入口文件。可在 `index.json`、`plan.json` 逐项核查源文件及去向，`disc_dirs` 记录要复制的同盘目录。执行按文件登记，保留原目录骨架，其他读者在中断时可能看见中间状态。按[执行与恢复](execution.md)继续同一批次或回滚。
+
+在仓库根目录运行 `mise exec -- python -B -m unittest discover -s tests -p 'test_disc*.py'`。样本仅模拟目录、元数据和文件内容，校验同盘路径、身份、冲突拒绝、中断恢复、基线重跑与逆序回滚。另用 `mise exec -- python -B -m tests.disc_matrix` 验证相邻文件调整前后的复核成员。收件目录、复核区和已有基线的普通目录合计 3,822 个去重场景应全部通过，不计入作品准确率。
 
 ## 主版本选择
 

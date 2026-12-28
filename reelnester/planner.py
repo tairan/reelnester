@@ -3,12 +3,14 @@
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath as Path
 
+from . import disc_layout
 from .companions import resolve_companions
+from .discs import discover
 from .layout import component, incomplete_members, videos
 from .projection import validate
 from .quality import DUPLICATES
 from .review import checklist
-from .signals import AREA, TYPES, VIDEO, disc_members, eligible, in_review
+from .signals import AREA, TYPES, VIDEO, eligible, in_review
 from .tree import digest, parent, path_key
 
 
@@ -74,10 +76,10 @@ def _protected(path, row):
     return dict(kind=row["kind"], target=path, status="system" if system else "keep", reason=reason)
 
 
-def _empty_dirs(rows, entries):
+def _empty_dirs(rows, entries, groups):
     """Classify advisory cleanup candidates without proposing any deletions."""
     now = set()
-    after = set()
+    after = {d for group in groups for d in group.dirs}
     children = set()
     for p, row in rows.items():
         children.add(parent(p))
@@ -115,8 +117,7 @@ def _attachments(rows, entries, proposals, excluded):
     return {p: e for p, e in attachments.items() if p not in conflicts}, owners
 
 
-def _assemble(rows, signals, decisions, catalog, quality):
-    discs = disc_members(rows)
+def _assemble(rows, signals, decisions, catalog, quality, discs):
     excluded = discs | incomplete_members(rows) if quality is not None else discs
     proposals, held, selections = videos(
         rows,
@@ -199,9 +200,13 @@ def plan_library(
     content=None,
     review_hints=None,
     corrections=None,
+    works=None,
 ):
     rows = index["rows"]
-    entries, selections = _assemble(rows, signals, decisions, catalog, quality)
+    groups = discover(rows)
+    discs = {p for group in groups for p in group.members}
+    entries, selections = _assemble(rows, signals, decisions, catalog, quality, discs)
+    disc_dirs = disc_layout.place(groups, rows, entries, catalog, works or {}, corrections or {})
     new_dirs = {
         d
         for p, e in entries.items()
@@ -209,6 +214,9 @@ def plan_library(
         for d in _ancestors(e["target"])
         if d not in rows
     }
+    for dst in disc_dirs.values():
+        new_dirs.add(dst)
+        new_dirs.update(d for d in _ancestors(dst) if d not in rows)
     review = checklist(rows, entries, signals, review_hints, corrections=corrections)
     file_counts = Counter(e["status"] for e in entries.values() if e["kind"] == "file")
     video_counts = Counter(entries[p]["status"] for p in signals)
@@ -230,8 +238,10 @@ def plan_library(
         stats=stats,
         entries=entries,
         create_dirs=sorted(new_dirs, key=lambda p: (p.count("/"), p)),
-        empty_dirs=_empty_dirs(rows, entries),
+        empty_dirs=_empty_dirs(rows, entries, groups),
     )
+    if disc_dirs:
+        plan["disc_dirs"] = disc_dirs
     if quality is not None:
         plan["selections"] = selections
         stats["version_groups"] = len(selections)

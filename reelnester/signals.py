@@ -205,31 +205,10 @@ def names(text):
 
 
 def disc_members(rows):
-    """Optical discs have one identity. A partial scan must never split one."""
-    roots = set()
-    shared = set()
-    folders = {p for p, row in rows.items() if row["kind"] == "dir"}
-    for path in rows:
-        if "bdmv" in path.casefold() or "video_ts" in path.casefold():
-            folders.update(str(d) for d in Path(path).parents[:-1])
-    for p in folders:
-        if Path(p).name.casefold() not in {"bdmv", "video_ts"}:
-            continue
-        base = parent(p)
-        if not base or Path(base).name.casefold() in GENERIC or REVIEW_DIR.fullmatch(base):
-            shared.add(base)
-        else:
-            roots.add(base)
-    if shared:
-        for p, r in rows.items():
-            if (
-                r["kind"] == "dir"
-                and parent(p) in shared
-                and Path(p).name.casefold()
-                in {"bdmv", "video_ts", "audio_ts", "certificate", "uhd!", "aacs"}
-            ):
-                roots.add(p)
-    return {p for p in rows if any(str(d) in roots for d in Path(p).parents)} if roots else set()
+    """Exclude every disc member from ordinary video and attachment matching."""
+    from .discs import discover, protected_members
+
+    return protected_members(rows, discover(rows))
 
 
 def context(path):
@@ -436,12 +415,15 @@ def _extract_one(path, multi, nfos, en, stream, disc=False):
 
 def extract(rows, streams, *, include=()):
     """Select new, changed and pending files, plus explicit paths for comparison only."""
-    discs = disc_members(rows)
+    from .discs import discover, protected_members
+
+    groups = discover(rows)
+    discs = protected_members(rows, groups)
     by_folder = defaultdict(list)
     scoped = defaultdict(list)
     episodes = {}
     for p, r in rows.items():
-        if r["kind"] != "file" or r.get("change") == "system":
+        if p in discs or r["kind"] != "file" or r.get("change") == "system":
             continue
         info = r.get("nfo", {})
         if info.get("type") in {"tvshow", "movie"}:
@@ -450,16 +432,21 @@ def extract(rows, streams, *, include=()):
             episodes[path_key(str(Path(p).with_suffix("")))] = info
         if Path(p).suffix.lower() in VIDEO:
             by_folder[context(p)[0]].append(p)
-    return {
+    signals = {
         p: _extract_one(
             p,
             len(files) > 1,
             scoped[folder],
             episodes.get(path_key(str(Path(p).with_suffix(""))), {}),
             streams.get(p, {}),
-            p in discs,
         )
         for folder, files in sorted(by_folder.items())
         for p in sorted(files)
         if eligible(p, rows[p]) or p in include
     }
+
+    for group in groups:
+        p = group.anchor
+        if rows[p]["kind"] == "file" and (eligible(p, rows[p]) or p in include):
+            signals[p] = _extract_one(p, False, (), {}, {}, disc=True)
+    return signals

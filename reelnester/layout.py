@@ -249,6 +249,15 @@ _UNFINISHED = re.compile(r"(?i)[._ -](?:partial|incomplete|truncated|downloading
 _DOWNLOAD_SUFFIXES = {".aria2", ".!qb", ".part", ".crdownload", ".xltd"}
 
 
+def download_marker(item):
+    """Recognize downloader sidecars and temporary extensions after a complete filename."""
+    return item.suffix.casefold() in _DOWNLOAD_SUFFIXES or bool(_UNFINISHED.fullmatch(item.suffix))
+
+
+def unfinished_stem(item):
+    return bool(_UNFINISHED.search(item.stem))
+
+
 def incomplete_members(rows):
     """Exclude partial downloads and keep matching file-specific companions in place."""
     held = set()
@@ -258,11 +267,11 @@ def incomplete_members(rows):
         if row["kind"] != "file" or row["change"] == "system":
             continue
         item = Path(p)
-        marker = item.suffix.casefold() in _DOWNLOAD_SUFFIXES or bool(_UNFINISHED.fullmatch(item.suffix))
+        marker = download_marker(item)
         video = item.with_suffix("") if marker else item
         if video.suffix.casefold() not in VIDEO:
             continue
-        if marker or row.get("size") == 0 or _UNFINISHED.search(video.stem):
+        if marker or row.get("size") == 0 or unfinished_stem(video):
             held.add(p)
             if marker:
                 marked.add(path_key(str(video)))
