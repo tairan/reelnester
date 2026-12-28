@@ -64,17 +64,10 @@ def _report(folder, plan, groups, verification):
     )
 
 
-def _retire(folder):
-    # Restoring the original evidence later must not resurrect an older authorization.
-    proof = folder / "preflight.json"
-    if proof.exists():
-        write(proof, dict(status="superseded", fingerprint=None))
-
-
 def _refresh(settings, previous, reason, live):
     """Recompute the entire dependency graph without importing any stale choices."""
     folder = settings.state
-    _retire(folder)
+    pipeline.retire_preflight(folder)
     result = pipeline.run("all", settings)
     with repository.catalog_db(folder / "catalog.sqlite") as db:
         index, plan, bundle = _published(db, folder)
@@ -109,7 +102,6 @@ def _replan(db, settings, original, base, actions):
         )
     result = pipeline.calculate(base.index, bundle)
     folder = settings.state
-    _retire(folder)
     write(folder / "verification.json", dict(ok=False, status="pending", command="batch-review"))
     repository.freeze(db, bundle)
     repository.save_plan(db, result.plan)

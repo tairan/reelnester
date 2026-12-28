@@ -167,6 +167,36 @@ class BatchReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fingerprint"):
             execution.run("apply", self.settings, fingerprint=proof["fingerprint"])
 
+    def test_replaying_reviewed_evidence_after_all_does_not_restore_preflight(self):
+        self.choose({TV: "hold"})
+        reviewed = read(self.state / "plan.json")
+        proof = execution.run("preflight", self.settings)
+        pipeline.run("all", self.settings)
+        self.assertNotIn("batch_review", read(self.state / "plan.json"))
+        pipeline.run("dry-run", self.settings, evidence_id=reviewed["evidence_id"])
+        self.assertEqual(read(self.state / "plan.json"), reviewed)
+        with self.assertRaisesRegex(ValueError, "fingerprint"):
+            execution.run("apply", self.settings, fingerprint=proof["fingerprint"])
+        self.assertTrue((self.media / MOVIE).is_file())
+
+    def test_switching_to_reviewed_evidence_also_cancels_the_original_proof(self):
+        self.choose({TV: "hold"})
+        reviewed = read(self.state / "plan.json")
+        pipeline.run("dry-run", self.settings, evidence_id=self.plan["evidence_id"])
+        proof = execution.run("preflight", self.settings)
+        pipeline.run("dry-run", self.settings, evidence_id=self.plan["evidence_id"])
+        self.assertEqual(read(self.state / "preflight.json"), proof)
+        pipeline.run("dry-run", self.settings, evidence_id=reviewed["evidence_id"])
+        self.assertIsNone(read(self.state / "preflight.json")["fingerprint"])
+
+    def test_legacy_preflight_also_expires_on_removing_reviewed_evidence(self):
+        self.choose({TV: "hold"})
+        proof = execution.run("preflight", self.settings)
+        prior = {key: proof[key] for key in ("plan_id", "scan_id", "fingerprint")}
+        write(self.state / "preflight.json", prior)
+        pipeline.run("all", self.settings)
+        self.assertIsNone(read(self.state / "preflight.json")["fingerprint"])
+
     def test_cannot_move_an_unidentified_item_by_editing_the_download(self):
         data = dict(schema=1, plan_id=self.plan["plan_id"], actions={self.ids[UNKNOWN]: "hold"})
         for request in (

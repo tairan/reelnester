@@ -220,10 +220,30 @@ def _selections(plan):
     return dict(plan_id=plan["plan_id"], groups=plan.get("selections", {}))
 
 
+def retire_preflight(folder, next_plan=None):
+    """A change of reviewed plan must not leave reusable authorization for a later replay."""
+    proof = folder / "preflight.json"
+    if not proof.exists():
+        return
+    published = folder / "plan.json"
+    if next_plan is not None and published.is_file() and not published.is_symlink():
+        try:
+            prior = read(published)
+        except ValueError:
+            prior = None
+        if isinstance(prior, dict) and (
+            prior.get("plan_id") == next_plan["plan_id"]
+            or ("batch_review" not in prior and "batch_review" not in next_plan)
+        ):
+            return
+    write(proof, dict(status="superseded", fingerprint=None))
+
+
 def export(folder: Path, result: Result, *, full=False):
     write(folder / "index.json", result.index)
     write(folder / "review.json", result.review)
     if full:
+        retire_preflight(folder, result.plan)
         write(folder / "changes.json", _changes(result.plan))
         write(folder / "selections.json", _selections(result.plan))
         write(folder / "rejected.json", result.rejections)
