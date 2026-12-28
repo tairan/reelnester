@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 
 from .catalog import title_key, work_key, work_titles
+from .orders import applies, check_orders, lookup
 from .signals import disc_members
 from .tree import digest
 
@@ -126,14 +127,15 @@ def _search(store, subjects):
         _shortlist(q)
 
 
-def _seasons(signals, subjects, corrections, works):
+def _seasons(signals, subjects, corrections, works, orders):
     for sig in signals.values():
+        ordered = applies(sig, orders)
         if sig.path in corrections:
             review = corrections[sig.path]
-            if review.get("kind") == "tv":
+            if not ordered and review.get("kind") == "tv":
                 yield ("season", review["id"], review["season"])
             continue
-        if sig.kind != "tv":
+        if sig.kind != "tv" or sig.blocked:
             continue
         subject = subjects.get(digest(sig.key))
         if not subject:
@@ -150,6 +152,11 @@ def _seasons(signals, subjects, corrections, works):
                 or ident in subject["local"]
                 or any(ident in ids for ids in subject["external"].values())
             ):
+                continue
+            if ordered:
+                mapping, _ = lookup(sig, ident, orders)
+                if mapping and work["seasons"].get(str(mapping["season"])):
+                    yield ("season", ident, mapping["season"])
                 continue
             seasons = [int(k) for k, v in work["seasons"].items() if v and int(k) > 0]
             if sig.season is not None:
@@ -173,8 +180,11 @@ def active_corrections(signals, corrections, rows=None):
     return active
 
 
-def acquire(signals, store, catalog, *, aliases=None, corrections=None, web=False):
+def acquire(signals, store, catalog, *, aliases=None, corrections=None, web=False, orders=None):
     """The only node allowed to call the provider port. Commands opt into networking separately."""
+    if orders is None:
+        orders = []
+    check_orders(orders)
     aliases = aliases or {}
     corrections = active_corrections(signals, corrections)
     subjects = _subjects(signals, catalog, aliases, corrections)
@@ -182,15 +192,22 @@ def acquire(signals, store, catalog, *, aliases=None, corrections=None, web=Fals
         _web(store, subjects)
     _search(store, subjects)
     jobs = {("detail", s["kind"], ident) for s in subjects.values() for ident in s["ids"]}
-    jobs.update(("detail", r["kind"], r["id"]) for r in corrections.values() if not r.get("hold"))
+    jobs.update(
+        ("detail", r["kind"], r["id"])
+        for path, r in corrections.items()
+        if not r.get("hold") and not applies(signals[path], orders)
+    )
     data, failed = _execute(store, jobs)
     works = {work_key(kind, ident): value for (_, kind, ident), value in data.items()}
-    episodes, errors = _execute(store, _seasons(signals, subjects, corrections, works))
+    episodes, errors = _execute(store, _seasons(signals, subjects, corrections, works, orders))
     failed.update(errors)
-    return dict(
+    facts = dict(
         subjects=subjects,
         works=works,
         seasons={f"{i}/{s}": v for (_, i, s), v in episodes.items()},
         corrections=corrections,
         unavailable=[[list(k), e] for k, e in sorted(failed.items())],
     )
+    if orders:
+        facts["orders"] = orders
+    return facts

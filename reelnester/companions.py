@@ -83,7 +83,7 @@ def _nfo_matches(meta, media, *, translated=False):
         if titles and episodes and titles.isdisjoint(episodes):
             return translated and not ident and not show
         return bool(ident or show or titles & episodes)
-    if meta.get("imdb") and meta["imdb"] != media.get("imdb"):
+    if any(meta.get(k) and meta[k] != media.get(k) for k in ("imdb", "tvdb")):
         return False
     if meta.get("year") and str(meta["year"]) != str(media.get("year")):
         return False

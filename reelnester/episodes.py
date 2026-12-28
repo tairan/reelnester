@@ -4,6 +4,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from enum import Enum, StrEnum, auto
 
+from . import orders
+from .catalog import title_key
 from .signals import Signal
 
 
@@ -17,6 +19,7 @@ class Missing(StrEnum):
     """Unavailable data cannot eliminate a competing identity."""
 
     WORK = "TMDB 作品详情不可用"
+    EXTERNAL = "TMDB 外部标识不全"
     YEAR = "TMDB 缺少年份"
     SEASON = "无法唯一确认季号"
     TABLE = "TMDB 分集数据不全"
@@ -45,11 +48,40 @@ def _cohort(sig):
     return sig.folder, sig.key, sig.season
 
 
+def _order_proof(mapping):
+    return (
+        f"发行顺序 {mapping['order']}，{mapping['source']}，原编号 {mapping['from']} → "
+        f"TMDB S{mapping['season']:02}E{mapping['episode']:02}，表列分集 ID {mapping['episode_id']}"
+    )
+
+
+def _mapped_conflict(mapping, item, nfo):
+    if mapping["episode_id"] != item["id"]:
+        return "发行顺序表与 TMDB 分集 ID 冲突"
+    if any(k in nfo and nfo[k] != mapping[k] for k in ("season", "episode")):
+        return "分集 NFO 与映射季集号冲突"
+    if nfo.get("year") and item.get("year") and str(nfo["year"]) != str(item["year"]):
+        return "分集 NFO 年份冲突"
+    titles = {title_key(nfo[k]) for k in ("title", "originaltitle") if nfo.get(k)}
+    names = {title_key(item[k]) for k in ("name", "en") if item.get(k)}
+    if titles and names and titles.isdisjoint(names):
+        return "分集 NFO 标题冲突"
+    return ""
+
+
 class Episodes:
     """Compare independent release groups in a shared immutable season index."""
 
     def __init__(self, signals, facts):
-        self.seasons = {key: {e["episode"]: e for e in items} for key, items in facts["seasons"].items()}
+        self.orders = facts.get("orders", [])
+        orders.check_orders(self.orders)
+        self.seasons = {}
+        for key, items in facts["seasons"].items():
+            table = {e["episode"]: e for e in items}
+            if len(table) == len(items) == len({e["id"] for e in items}) and all(
+                str(e["season"]) == key.partition("/")[2] for e in items
+            ):
+                self.seasons[key] = table
         self.groups = defaultdict(list)
         self.profiles = {}
         for sig in signals.values():
@@ -57,6 +89,7 @@ class Episodes:
                 sig.kind == "tv"
                 and sig.episode
                 and not sig.conflicts
+                and not orders.applies(sig, self.orders)
                 and sig.path not in facts["corrections"]
             ):
                 self.groups[_cohort(sig)].append(sig)
@@ -86,6 +119,8 @@ class Episodes:
         return Fit.UNKNOWN
 
     def profile(self, sig, work, season):
+        if orders.applies(sig, self.orders):
+            return Fit.UNKNOWN
         key = (_cohort(sig), work["id"], season)
         if key not in self.profiles:
             self.profiles[key] = self._compare(sig, work, season)
@@ -103,15 +138,22 @@ class Episodes:
 
     def review_evidence(self, sig, work, reason, ref=None):
         """Show conflicting observations without using them to renumber an episode."""
-        if reason not in (Missing.CONFLICT, "分集时长不符"):
-            return ()
-        season = ref["season"] if ref else sig.season
-        number = ref["episode"] if ref else sig.episode
+        lines = [f"TMDB tv/{work['id']} · {work['name']} ({work['year']})"]
+        if orders.applies(sig, self.orders):
+            mapping, _ = orders.lookup(sig, work["id"], self.orders)
+            if not mapping:
+                return ()
+            lines.append(_order_proof(mapping))
+            season, number = mapping["season"], mapping["episode"]
+        else:
+            if reason not in (Missing.CONFLICT, "分集时长不符"):
+                return ()
+            season = ref["season"] if ref else sig.season
+            number = ref["episode"] if ref else sig.episode
         if season is None:
             season, _ = self._infer(sig, work)
         if season is None or not number:
             return ()
-        lines = [f"TMDB tv/{work['id']} · {work['name']} ({work['year']})"]
         if seconds := sig.stream.get("seconds"):
             lines.append(f"文件实测 {seconds} 秒")
         sources = [("校正记录" if ref else "待核编号", season)]
@@ -136,11 +178,21 @@ class Episodes:
         return tuple(lines)
 
     def verify(self, sig: Signal, work: dict, ref=None):
-        season = ref["season"] if ref else sig.season
-        number = ref["episode"] if ref else sig.episode
+        proof = []
+        mapping = None
+        if orders.applies(sig, self.orders):
+            if ref:
+                return None, "发行顺序与逐文件更正需分别核实"
+            mapping, why = orders.lookup(sig, work["id"], self.orders)
+            if not mapping:
+                return None, why
+            season, number = mapping["season"], mapping["episode"]
+            proof.append(_order_proof(mapping))
+        else:
+            season = ref["season"] if ref else sig.season
+            number = ref["episode"] if ref else sig.episode
         if not number:
             return None, "集号缺失或为零"
-        proof = []
         if season is None:
             season, why = self._infer(sig, work)
             if season is None:
@@ -155,6 +207,8 @@ class Episodes:
         if number not in table:
             return None, Missing.TABLE
         item = table[number]
+        if mapping and (why := _mapped_conflict(mapping, item, sig.ep_nfo)):
+            return None, why
         if sig.ep_nfo.get("tmdb") and sig.ep_nfo["tmdb"] != item["id"]:
             return None, "分集 NFO 的 TMDB 编号冲突"
         if not ref and sig.competing_seasons:

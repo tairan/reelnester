@@ -115,6 +115,8 @@ def _validate(key, value):
         for num, count in value["seasons"].items():
             _require(re.fullmatch("[0-9]+", num))
             _number(count, 0)
+        if "tvdb" in value:
+            _number(value["tvdb"])
         _number(value["runtime"], 0)
         items = [value]
     else:
@@ -169,6 +171,8 @@ def _details(kind, row):
             if number in seasons:
                 raise ProviderError("duplicate TMDB season")
             seasons[number] = _number(season["episode_count"], 0)
+    if (tvdb := row["external_ids"].get("tvdb_id")) is not None:
+        item["tvdb"] = _number(tvdb)
     return dict(
         item,
         aliases=list(dict.fromkeys(filter(None, aliases))),

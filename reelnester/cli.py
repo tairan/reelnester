@@ -36,6 +36,7 @@ def parser():
         if name in ("scan", "all"):
             cmd.add_argument("--baseline-scan", help="explicit previous inventory ID")
         if name in ("fetch", "all"):
+            cmd.add_argument("--orders", help="local JSON release orders by series and folder")
             cmd.add_argument(
                 "--compare-content",
                 default=None,

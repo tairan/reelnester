@@ -50,6 +50,7 @@ class Settings:
     web: bool = False
     best_version: bool = False
     compare_content: bool = False
+    orders: Path | None = None
 
     @property
     def source(self):
@@ -60,7 +61,7 @@ class Settings:
         # Check before connecting: sqlite opens the database for writing immediately.
         outputs = [self.state / name for name in _OUTPUTS]
         require(not any(p.is_symlink() for p in outputs), "state output is a symbolic link")
-        for source in (self.sops_file, self.aliases, self.legacy_cache, self.archive):
+        for source in (self.sops_file, self.aliases, self.orders, self.legacy_cache, self.archive):
             if source:
                 self.outside(source)
         if self.corrections:
@@ -100,7 +101,16 @@ class Settings:
             )
 
 
-_PATHS = {"state", "archive", "aliases", "corrections", "legacy_cache", "sops_file", "probe_root"}
+_PATHS = {
+    "state",
+    "archive",
+    "aliases",
+    "orders",
+    "corrections",
+    "legacy_cache",
+    "sops_file",
+    "probe_root",
+}
 
 
 def _values(raw, base):

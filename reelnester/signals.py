@@ -6,6 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from .orders import for_folder
 from .tree import parent, path_key, reserved_path
 
 VIDEO = set(".mkv .mp4 .avi .ts .m4v .mov .wmv .rmvb .m2ts .iso .flv .webm .mpg .mpeg".split())
@@ -35,6 +36,17 @@ CHINESE = "零一二三四五六七八九十"
 CN_SEASON = rf"第([{CHINESE}\d]+)季"
 SEASON = re.compile(r"(?i)(?<![a-z0-9])(?:Season[ ._-]*|S)(\d{1,2})(?!\d)|" + CN_SEASON)
 SPECIALS = {"特别篇", "特别集", "特別篇", "特典", "special", "specials"}
+SPECIAL = re.compile(
+    r"(?i)(?<![a-z])specials?(?![a-z])|特别篇|特别集|特別篇|特典|圣诞篇|圣诞特辑"
+    r"|(?<![a-z0-9])(?:season[ ._-]*|s)00(?!\d)"
+)
+ORDER = re.compile(
+    r"(?i)(?P<dvd>(?<![a-z0-9])dvd[ ._-]*(?:order(?![a-z])|顺序))"
+    r"|(?P<aired>(?<![a-z0-9])aired[ ._-]*order(?![a-z])|首播顺序)"
+    r"|(?P<absolute>(?:(?<![a-z])abs(?:olute)?(?:[ ._-]*order(?![a-z])"
+    r"|(?=[ ._-]*(?:$|[\])】]|(?:s|ep?)?\d)))|绝对(?:集号|顺序))"
+    r"(?:[ ._:：-]*(?:第|ep?)?(?P<number>\d{1,9})(?![\dpi])集?)?)"
+)
 GENERIC = {
     "未分类",
     "未整理",
@@ -76,7 +88,7 @@ SE = re.compile(r"(?i)(?:S(\d{1,2})[ ._-]*EP?[ ._-]*(\d{1,3})|SE(\d{1,2})[._-](\
 EO = re.compile(r"(?i)(?<![a-z0-9])EP?\s*(\d{1,3})(?!\d)|第(\d{1,3})集")
 YEAR_RE = re.compile(r"(?<!\d)(?:19\d\d|20[012]\d)(?!\d)")
 CUT = re.compile(
-    r"(?i)(?<![A-Za-z])(?:HD(?:TV)?\d{0,4}P?|BD(?:rip)?\d{0,4}P?|720[pP]|1080[pP]|2160[pP]|4K\b|UHD|H[ .]?26[45]|10bit|8bit|WEB(?:[ .-]?DL|rip)?\b|B[lL]u[ -]?ray|NF\b|AAC\b|DDP?\d|AVC|SDR|HDR|REMUX|HEVC|真4K|HQCAM|D[Ss]cr|EXTENDED|TrueHD|KOREAN\b|director.s cut|HMAX|HR-HDTV|DVDScr|D9\b)|"
+    r"(?i)(?<![A-Za-z])(?:DVDRip|HD(?:TV)?\d{0,4}P?|BD(?:rip)?\d{0,4}P?|720[pP]|1080[pP]|2160[pP]|4K\b|UHD|H[ .]?26[45]|10bit|8bit|WEB(?:[ .-]?DL|rip)?\b|B[lL]u[ -]?ray|NF\b|AAC\b|DDP?\d|AVC|SDR|HDR|REMUX|HEVC|真4K|HQCAM|D[Ss]cr|EXTENDED|TrueHD|KOREAN\b|director.s cut|HMAX|HR-HDTV|DVDScr|D9\b)|"
     r"全\d+集|高码|高画质|导演剪辑|中文字幕|中英字|中英双|韩语中字|内封|[简繁]体中字|国粤|普通话|内嵌|高清|终极剪辑版|加长版|未分级|双语字幕|双字|圣诞篇|圣诞特辑"
 )
 NOISE = re.compile(
@@ -174,7 +186,7 @@ def names(text):
     text = re.sub(r"[._]+", " ", text).strip(" ._-[]")
     text = re.sub(r"\s+", " ", text)
     pieces = re.split(
-        r"(?<=[一-龥])(?=[A-Za-z])|(?<=[一-龥])[\s-]+(?=[A-Za-z])|(?<=[A-Za-z\d])[ -]+(?=[一-龥])|(?<=[一-龥]\d)\s+(?=[A-Za-z])|(?<=[一-龥])\s+(?=[一-龥])",
+        r"(?<=[一-龥])(?=[A-Za-z])|(?<=[A-Za-z]{2})(?=[一-龥])|(?<=[一-龥])[\s-]+(?=[A-Za-z])|(?<=[A-Za-z\d])[ -]+(?=[一-龥])|(?<=[一-龥]\d)\s+(?=[A-Za-z])|(?<=[一-龥])\s+(?=[一-龥])",
         text,
     )
     out = []
@@ -211,19 +223,33 @@ def disc_members(rows):
     return protected_members(rows, discover(rows))
 
 
-def context(path):
+def _without_order(text):
+    if not ORDER.search(text):
+        return text
+    return re.sub(r"\[\s*\]|\(\s*\)|【\s*】", "", ORDER.sub(" ", text)).strip(" ._-")
+
+
+def _series(path):
+    """Keep every season marker between the file and its series, nearest first."""
     parts = Path(path).parts[:-1]
     if "BDMV" in parts:
-        return "/".join(parts[: parts.index("BDMV")]), None
-    if not parts:
-        return "", None
-    tag = parts[-1]
-    if tag.casefold() in SPECIALS:
-        return "/".join(parts[:-1]), 0
-    match = SEASON.fullmatch(tag)
-    if match:
-        return "/".join(parts[:-1]), number(match[1] or match[2])
-    return "/".join(parts), None
+        return "/".join(parts[: parts.index("BDMV")]), []
+    seasons = []
+    while parts:
+        tag = _without_order(parts[-1])
+        if tag.casefold() in SPECIALS:
+            seasons.append(0)
+        elif match := SEASON.fullmatch(tag):
+            seasons.append(number(match[1] or match[2]))
+        elif tag:
+            break
+        parts = parts[:-1]
+    return "/".join(parts), seasons
+
+
+def context(path):
+    folder, seasons = _series(path)
+    return folder, seasons[0] if seasons else None
 
 
 @dataclass(frozen=True)
@@ -244,6 +270,10 @@ class Signal:
     ep_nfo: dict
     required_titles: tuple[str, ...] = ()
     outer_season: int | None = None
+    order: str = ""
+    nfo_tvdb: int | None = None
+    provenance: tuple[str, ...] = ()
+    nfo_titles: tuple[tuple[str, ...], ...] = ()
 
     @property
     def competing_seasons(self):
@@ -257,6 +287,11 @@ class Signal:
                 "蓝光原盘",
                 "样片或花絮",
                 "合并集号",
+                "特别篇集序待核实",
+                "发行顺序冲突",
+                "季目录编号冲突",
+                "绝对集号与季集号冲突",
+                "发行顺序缺少原始编号",
                 "分集 NFO 编号冲突",
                 "作品 NFO 标识冲突",
                 "NFO 与类型冲突",
@@ -273,7 +308,25 @@ class Signal:
         return (self.kind, self.titles, self.year, self.nfo_id, self.nfo_imdb)
 
 
-def _scoped_nfo(meta, stem, multi, issues):
+def _nfo_source(label, info):
+    fields = (
+        ("title", "标题"),
+        ("originaltitle", "原名"),
+        ("showtitle", "剧名"),
+        ("year", "年份"),
+        ("season", "季"),
+        ("episode", "集"),
+        ("tmdb", "TMDB"),
+        ("imdb", "IMDb"),
+        ("tvdb", "TVDB"),
+    )
+    details = [f"{name} {info[key]}" for key, name in fields if key in info]
+    for key, values in sorted(info.get("conflicts", {}).items()):
+        details.append(f"{key} 冲突 {'、'.join(map(str, values))}")
+    return label + " · " + "，".join(details) if details else label
+
+
+def _scoped_nfo(meta, stem, multi, issues, sources=None):
     """A feature NFO belongs to one file. A show NFO belongs to its immediate series only."""
     scoped = [
         n
@@ -288,26 +341,66 @@ def _scoped_nfo(meta, stem, multi, issues):
         )
     ]
     if any(n.get("conflicts") for n in scoped) or any(
-        len({n[k] for n in scoped if n.get(k)}) > 1 for k in ("type", "tmdb", "imdb", "year")
+        len({n[k] for n in scoped if n.get(k)}) > 1 for k in ("type", "tmdb", "imdb", "tvdb", "year")
     ):
         issues.append("作品 NFO 标识冲突")
+    if sources is not None:
+        sources.extend(scoped)
     return {key: value for nfo in scoped for key, value in nfo.items()}
 
 
-def _parse_episode(stem, folder_season, outer_name, sidecar, issues):
+def _order_source(stem, directories, table, issues):
+    """Keep the original numbering separate from the mapped episode and its sidecar."""
+    orders = [m.lastgroup for text in (stem, *directories) for m in ORDER.finditer(text)]
+    if table:
+        orders.append(table["order"])
+    if len(set(orders)) > 1:
+        issues.append("发行顺序冲突")
+    order = orders[0] if orders else ""
+    clean = _without_order(stem)
+    absolute = [m for m in ORDER.finditer(stem) if m["number"]]
+    if absolute:
+        marker = absolute[0]
+        rest = stem[marker.end() :]
+        if len(absolute) > 1 or re.match(
+            rf"(?i)[\s._]*(?:{EPISODE_JOIN}\s*(?:第|ep?)?|ep?)\d+(?![\dpi])", rest
+        ):
+            issues.append("合并集号")
+        elif code(clean)[1] is not None or _season_markers(clean)[1]:
+            issues.append("绝对集号与季集号冲突")
+        return order, _without_order(stem[: marker.start()]), int(marker["number"])
+    if order == "absolute" and re.fullmatch(r"\d{1,9}", clean):
+        return order, "", int(clean)
+    return order, clean, None
+
+
+def _parse_episode(stem, folder_season, outer_name, sidecar, issues, order, absolute):
     season, ep, cut, multi_ep = code(stem)
-    if multi_ep:
+    if absolute is not None:
+        ep = absolute
+    if multi_ep or (
+        (order or folder_season is not None)
+        and re.fullmatch(rf"\d{{1,9}}\s*{EPISODE_JOIN}\s*\d{{1,9}}", stem)
+    ):
         issues.append("合并集号")
+    special = SPECIAL.search(stem)
+    if special and season is None:
+        season = 0
+        cut = min(cut, special.start())
+        if ep is None and (suffix := re.fullmatch(r"[ ._-]*(\d{1,3})", stem[special.end() :])):
+            ep = int(suffix[1])
     if sidecar:
         if sidecar.get("conflicts"):
             issues.append("分集 NFO 编号冲突")
         for k, v in (("season", season), ("episode", ep)):
             recorded = sidecar.get(k)
             if recorded is not None and (
-                type(recorded) is not int or recorded < 0 or (v is not None and recorded != v)
+                type(recorded) is not int
+                or recorded < 0
+                or (not order and v is not None and recorded != v)
             ):
                 issues.append("分集 NFO 编号冲突")
-            elif recorded is not None:
+            elif recorded is not None and not order:
                 if k == "season":
                     season = recorded
                 else:
@@ -317,6 +410,8 @@ def _parse_episode(stem, folder_season, outer_name, sidecar, issues):
     if season is not None and folder_season is not None and season != folder_season:
         issues.append("季目录冲突")
     _, outer = _season_markers(outer_name)
+    if (tag := SPECIAL.search(outer_name)) and tag.end() == len(outer_name):
+        outer.add(0)
     outer_season = next(iter(outer)) if len(outer) == 1 else None
     if len(outer) > 1 or None in outer:
         issues.append("上级目录季号不明确")
@@ -325,52 +420,74 @@ def _parse_episode(stem, folder_season, outer_name, sidecar, issues):
             issues.append("上级季号冲突")
         if season is None:
             season = outer_season
+    if order == "absolute" and season is not None:
+        issues.append("绝对集号与季集号冲突")
+        season = None
+    if order and (not ep or order != "absolute" and season is None):
+        issues.append("发行顺序缺少原始编号")
     if ep == 0:
         issues.append("集号为零")
     return season, ep, cut, outer_season
 
 
-def _titles(stem, cut, label, nfo, ep_nfo, disc, special):
+def _titles(stem, cut, label, groups, disc, special):
     f = names(stem[:cut]) if not (disc or special) else ()
-    d = names(label) if label not in TYPES else ()
-    candidates = (nfo.get("originaltitle"), nfo.get("title"), ep_nfo.get("showtitle"))
-    from_nfo = [x for t in candidates if t for x in names(str(t))]
+    d = names(SPECIAL.sub(" ", label)) if label not in TYPES else ()
+    from_nfo = [title for group in groups for title in group]
     unique = tuple(dict.fromkeys((*from_nfo, *f, *d)))
     if len(unique) > 1:
         unique = tuple(t for t in unique if len(t) > 1 and not (t.isdigit() and t not in d))
     return unique, f
 
 
-def _required_titles(stem, scoped, episode):
-    # Do not let a generic movie.nfo or tvshow.nfo vouch for a different file.
-    if episode.get("showtitle") and not episode.get("tmdb"):
-        return names(episode["showtitle"])
-    for name, info in scoped:
-        if name == stem and not (info.get("tmdb") or info.get("imdb")):
-            return tuple(t for k in ("title", "originaltitle") for t in names(info.get(k, "")))
-    return ()
+def _required_titles(sources, episode):
+    """Translations are alternatives within one NFO. Each independent NFO must agree."""
+    groups = []
+    for info in reversed(sources):
+        terms = (term for key in ("originaltitle", "title") for term in names(info.get(key, "")))
+        groups.append(tuple(dict.fromkeys(terms)))
+    groups.append(names(episode.get("showtitle", "")))
+    return tuple(group for group in groups if group)
 
 
-def _extract_one(path, multi, nfos, en, stream, disc=False):
-    folder, folder_season = context(path)
+def _extract_one(path, multi, nfos, en, stream, disc=False, table=None):
+    folder, seasons = _series(path)
+    folder_season = seasons[0] if seasons else None
     label = "" if REVIEW_DIR.fullmatch(folder) else Path(folder).name
     stem = Path(path).stem
     stem_key = path_key(stem)
     flags = []
+    if len(set(seasons)) > 1 or None in seasons:
+        flags.append("季目录编号冲突")
     if SKIP_SAMPLE.search(stem) or SKIP_SAMPLE.search(label):
         flags.append("样片或花絮")
+    directories = [label, *Path(path).parts[len(Path(folder).parts) : -1]]
+    proof = [f"文件名 {Path(path).name}"]
+    if any(directories):
+        proof.append("目录名 " + " / ".join(filter(None, directories)))
+    if table:
+        proof.append(f"目录顺序配置 {table['order']}")
+    order, stem, absolute = _order_source(stem, directories, table, flags)
+    label = _without_order(label)
     if disc:
         flags.append("蓝光原盘")
     if not label or label.casefold() in GENERIC or in_review(path) and len(path.split("/")) == 3:
         nfos = [(name, info) for name, info in nfos if name == stem_key]
-    nfo = _scoped_nfo(nfos, stem_key, multi, flags)
-    season, ep, cut, outer_season = _parse_episode(stem, folder_season, label, en, flags)
+    sources = []
+    nfo = _scoped_nfo(nfos, stem_key, multi, flags, sources)
+    groups = _required_titles(sources, en)
+    proof.extend(_nfo_source("作品 NFO", n) for n in sources)
+    if en:
+        proof.append(_nfo_source("分集 NFO", en))
+    season, ep, cut, outer_season = _parse_episode(
+        stem, folder_season, label, en, flags, order, absolute
+    )
     hint = next((x for x in Path(path).parts if x in TYPES), "")
-    special = ep is None and bool(re.search(r"(?i)\bspecial\b|圣诞篇|圣诞特辑", stem))
+    special = not ep and season == 0
     tv = (
         season is not None
         or (ep is not None and (multi or not stem.isdigit()))
-        or special
+        or bool(order)
         or nfo.get("type") == "tvshow"
         or bool(en)
         or hint == "TV Shows"
@@ -379,9 +496,9 @@ def _extract_one(path, multi, nfos, en, stream, disc=False):
     kind = "tv" if tv and not disc else "movie"
     if nfo.get("type") == "movie" and kind == "tv":
         flags.append("NFO 与类型冲突")
-    if kind == "tv" and ep is None:
+    if kind == "tv" and (ep is None or special):
         flags.append("特别篇集序待核实" if special else "缺少集号")
-    titles, f = _titles(stem, cut, label, nfo, en, disc, special)
+    titles, f = _titles(stem, cut, label, groups, disc, special)
     years = set(YEAR_RE.findall(label)) - set(titles)
     if kind == "movie" or season in (1, None):
         fileyears = YEAR_RE.findall(stem)
@@ -408,12 +525,16 @@ def _extract_one(path, multi, nfos, en, stream, disc=False):
         stream,
         tuple(flags),
         en,
-        _required_titles(stem_key, nfos, en),
+        groups[0] if groups else (),
         outer_season,
+        order,
+        nfo.get("tvdb"),
+        tuple(proof),
+        groups,
     )
 
 
-def extract(rows, streams, *, include=()):
+def extract(rows, streams, *, include=(), orders=()):
     """Select new, changed and pending files, plus explicit paths for comparison only."""
     from .discs import discover, protected_members
 
@@ -432,18 +553,19 @@ def extract(rows, streams, *, include=()):
             episodes[path_key(str(Path(p).with_suffix("")))] = info
         if Path(p).suffix.lower() in VIDEO:
             by_folder[context(p)[0]].append(p)
-    signals = {
-        p: _extract_one(
-            p,
-            len(files) > 1,
-            scoped[folder],
-            episodes.get(path_key(str(Path(p).with_suffix(""))), {}),
-            streams.get(p, {}),
-        )
-        for folder, files in sorted(by_folder.items())
-        for p in sorted(files)
-        if eligible(p, rows[p]) or p in include
-    }
+    signals = {}
+    for folder, files in sorted(by_folder.items()):
+        table = for_folder(folder, orders)
+        for p in sorted(files):
+            if eligible(p, rows[p]) or p in include:
+                signals[p] = _extract_one(
+                    p,
+                    len(files) > 1,
+                    scoped[folder],
+                    episodes.get(path_key(str(Path(p).with_suffix(""))), {}),
+                    streams.get(p, {}),
+                    table=table,
+                )
 
     for group in groups:
         p = group.anchor

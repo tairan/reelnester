@@ -1,10 +1,12 @@
 """Deterministic identity policies. No paths are chosen in this module."""
 
-from dataclasses import dataclass, field
+from collections import defaultdict
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .catalog import title_key, work_key, work_titles
 from .episodes import Episodes, Fit, Missing
+from .orders import applies
 from .signals import Signal
 from .tree import digest
 
@@ -24,6 +26,7 @@ def _metadata(work, ep=None):
         name=work["name"],
         original=work.get("original", ""),
         imdb=work.get("imdb", ""),
+        **({"tvdb": work["tvdb"]} if "tvdb" in work else {}),
         aliases=work.get("aliases", []),
         episode_name=ep.name if ep else "",
         episode_en=ep.en if ep else "",
@@ -64,7 +67,8 @@ def _title_proof(sig, work, subject):
             proof.append(f"别名 {key} → {ref['title']}，{ref['source']}")
     if sig.file_names and not set(sig.file_names).intersection(matches):
         return None, "文件片名与作品信息不一致"
-    if sig.required_titles and not set(sig.required_titles).intersection(matches):
+    title_groups = sig.nfo_titles or (sig.required_titles,)
+    if any(not set(group).intersection(matches) for group in title_groups if group):
         return None, "同名 NFO 标题冲突"
     if not matches and not sig.nfo_id and not sig.nfo_imdb:
         return None, "未核实片名或别名"
@@ -103,8 +107,15 @@ def _movie(sig, work, proof, ref):
 def _evaluate(sig, work, subject, episodes, ref):
     if not work:
         return None, Missing.WORK
-    if sig.nfo_id and sig.nfo_id != work["id"] or sig.nfo_imdb and sig.nfo_imdb != work["imdb"]:
+    if sig.nfo_id and sig.nfo_id != work["id"]:
         return None, "作品 NFO 标识冲突"
+    for label, expected in (("IMDb", sig.nfo_imdb), ("TVDB", sig.nfo_tvdb)):
+        if expected:
+            actual = work.get(label.lower())
+            if not actual:
+                return None, Missing.EXTERNAL
+            if expected != actual:
+                return None, f"作品 NFO 的 {label} 标识冲突"
     if ref:
         proof = ["文件指纹与复核记录一致", ref["source"]]
     else:
@@ -113,6 +124,8 @@ def _evaluate(sig, work, subject, episodes, ref):
         proof, why = _title_proof(sig, work, subject)
         if proof is None:
             return None, why
+    if sig.nfo_tvdb:
+        proof.append(f"作品 NFO 与 TMDB 外部标识一致，TVDB {sig.nfo_tvdb}")
     if not work["year"]:
         return None, Missing.YEAR
     proof.append(f"TMDB {work['kind']}/{work['id']} · {work['name']} ({work['year']})")
@@ -188,21 +201,44 @@ def _disambiguate(sig, valid, facts, subject, episodes, rejected):
     return [(media, proof + ("多候选中仅此项具备完整的独立佐证",))]
 
 
+def _supported_names(sig, work, subject):
+    titles = work_titles(work)
+    matched = set()
+    for name in sig.file_names:
+        ref = subject["refs"].get(name)
+        if title_key(name) in titles or (
+            ref
+            and title_key(ref["title"]) in titles
+            and (not ref.get("year") or str(ref["year"]) == work["year"])
+        ):
+            matched.add(name)
+    return matched
+
+
 def _weaker_title(sig, work, subject, facts):
-    """A conflicting release order is not a license to select a homonym."""
-    names = {title_key(t) for t in sig.file_names}
-    matched = names & work_titles(work)
-    if not names or matched == names:
+    """A duration match must not discard a conflicting translation or fuller title."""
+    matched = _supported_names(sig, work, subject)
+    if not sig.file_names or matched == set(sig.file_names):
         return False
     for ident in subject["ids"]:
         other = facts["works"].get(work_key(sig.kind, ident))
-        if (
-            other
-            and (not sig.year or other["year"] == sig.year)
-            and matched < (names & work_titles(other))
-        ):
-            return True
+        if other and (not sig.year or other["year"] == sig.year):
+            if _supported_names(sig, other, subject) - matched:
+                return True
     return False
+
+
+def _failure(job, error):
+    cause = "离线缓存缺失" if error.startswith("offline cache miss") else "检索失败"
+    return f"{job[0]} · {cause}"
+
+
+def _retrieval(subject):
+    if not subject["errors"]:
+        return None
+    failures = sorted({_failure(job, error) for job, error in subject["errors"]})
+    remaining = [f"待核候选 TMDB {subject['kind']}/{i}" for i in subject["ids"]]
+    return Decision("检索未完成，无法排除其他候选", evidence=tuple(failures + remaining))
 
 
 def _decide(sig: Signal, facts, episodes):
@@ -214,14 +250,20 @@ def _decide(sig: Signal, facts, episodes):
     subject = facts["subjects"].get(digest(sig.key))
     if not subject and not ref:
         return Decision("缺少检索记录")
+    if ref and applies(sig, facts.get("orders", ())):
+        return Decision("发行顺序与逐文件更正需分别核实", evidence=(ref["source"],))
+    if not ref and (failed := _retrieval(subject)):
+        return failed
     direct = ref or sig.nfo_id or sig.nfo_imdb
-    if not direct:
-        if subject["crowded"]:
-            return Decision("同名作品过多，需指定标识")
-        if any(job[0] == "search" for job, _ in subject["errors"]):
-            return Decision("TMDB 检索未完成")
+    if not direct and subject["crowded"]:
+        return Decision("同名作品过多，需指定标识")
     kind = ref["kind"] if ref else sig.kind
     ids = [ref["id"]] if ref else subject["ids"]
+    if not ids:
+        return Decision(
+            "未找到可核实的唯一作品",
+            evidence=("检索成功，无候选" if subject["queries"] else "没有可查询的片名或编号",),
+        )
     rejected = {}
     observations = [ref["source"]] if ref else []
     valid = []
@@ -252,17 +294,17 @@ def _decide(sig: Signal, facts, episodes):
             rejected=rejected,
         )
     media, proof = valid[0]
+    work = facts["works"][work_key(kind, media["id"])]
+    if not ref and _weaker_title(sig, work, subject, facts):
+        return Decision(
+            "片名候选存在冲突，需确认发行顺序或版本",
+            evidence=(*observations, *proof),
+            rejected=rejected,
+        )
     if not direct:
         if any(isinstance(v, Missing) for v in rejected.values()):
             return Decision(
                 "候选详情不全，无法排除同名作品", evidence=tuple(observations), rejected=rejected
-            )
-        work = facts["works"][work_key(kind, media["id"])]
-        if _weaker_title(sig, work, subject, facts):
-            return Decision(
-                "更完整的片名候选存在冲突，需确认发行顺序或版本",
-                evidence=tuple(observations),
-                rejected=rejected,
             )
         if subject["truncated"] and not (
             media["id"] in subject["local"]
@@ -282,4 +324,25 @@ def _decide(sig: Signal, facts, episodes):
 
 def resolve(signals, facts):
     episodes = Episodes(signals, facts)
-    return {path: _decide(sig, facts, episodes) for path, sig in sorted(signals.items())}
+    failures = defaultdict(list)
+    for job, error in facts.get("unavailable", ()):
+        op, first, second = job
+        if op == "season":
+            failures["tv", first].append(f"候选剧集 tv/{first} S{second:02} · " + _failure(job, error))
+        else:
+            failures[first, second].append(f"候选作品 {first}/{second} · " + _failure(job, error))
+    decisions = {}
+    for path, sig in sorted(signals.items()):
+        decision = _decide(sig, facts, episodes)
+        kind = facts["corrections"].get(path, {}).get("kind", sig.kind)
+        alternatives = tuple(f"TMDB {kind}/{i} · {why}" for i, why in sorted(decision.rejected.items()))
+        missing = tuple(
+            line
+            for i, why in sorted(decision.rejected.items())
+            if isinstance(why, Missing)
+            for line in failures.get((kind, i), ())
+        )
+        decisions[path] = replace(
+            decision, evidence=sig.provenance + decision.evidence + alternatives + missing
+        )
+    return decisions

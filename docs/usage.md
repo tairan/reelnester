@@ -79,6 +79,32 @@ python3 -m reelnester all --config ./library.toml --online
 
 如果同一目录另有本机挂载，可把 `probe_root` 设为挂载路径，并启用 `probe`。跨挂载使用相对路径、大小和 100 纳秒精度的时间比对，无法证明两个不同挂载一定指向相同内容。不要混用不同媒体库。没有本地挂载时关闭 `probe`、`best_version` 和 `compare_content`。
 
+## 核对发行顺序
+
+默认按 TMDB 的季集编号核对。相同的编号在首播版和 DVD 版可能指向不同内容。看见 `DVD.Order`、`Aired.Order` 或 `ABS0123` 等明确顺序时，先查本地发行表。仅有 `DVDRip` 表示片源格式。普通第 0 季用 `S00E01` 或 `特别篇/01.mkv`。无号特别篇、合并集（如 `S01E01-E02`）保留整个文件复核，不拆分，不按空位补号。
+
+例如合成片源 `_Incoming/Night Ferry/Season 01/Night.Ferry.S01E02.mkv` 的 DVD 第 2 集实际对应 TMDB 第 1 集。在私有配置加入 `orders = "./orders.json"`，将同一发行版的编号对照表写入 UTF-8 JSON 数组。也可以给 `fetch` 或 `all` 加 `--orders ./orders.json`。准备执行时，配置文件要引用同一份内容。
+
+```json
+[
+  {
+    "folder": "_Incoming/Night Ferry",
+    "id": 901,
+    "order": "dvd",
+    "source": "合成示例，DVD 版随盒分集单",
+    "episodes": [
+      {"from": "S01E02", "season": 1, "episode": 1, "episode_id": 903}
+    ]
+  }
+]
+```
+
+- 每个发行版单放一个剧目录。`folder` 精确匹配媒体根下的相对剧目录，不含末级季目录。`id` 为 TMDB 剧集作品编号，`source` 写可复查的出处，表本身留在本机。
+- `aired` 和 `dvd` 的 `from` 是片源季集号，`absolute` 用不带前导零的字符串，例如 `"123"` 对应 `ABS0123`。`season`、`episode`、`episode_id` 都是目标 TMDB 分集数据。每个原号、目标季集和目标分集 ID 在一张表内都要唯一。
+- 表中作品还需通过实际检索、片名、年份与本地证据核对。分集 NFO 按目标编号核对。目标季表须完整，分集 ID 一致，有实测时长时继续比对。原号缺失、编号冲突或叠加逐文件更正时留待复核。表内目录的待审文件留在原位，避免下次扫描失去发行范围。修改表后重新生成预览。
+- 在 `plan.json` 和 `review.html` 核对来源、片名、候选取舍与最终路径。`rejected.json` 保留候选编号和排除原因。IMDb 和 TVDB 只按相同层级比对，作品 NFO 中的 TVDB 依赖 TMDB 详情已返回的外部编号。老缓存若缺该编号，需重新采集。证据展示实际匹配条件，不估算置信概率。
+- 检索失败、离线缺缓存与成功返回空结果分开记录。冻结的证据可以离线重放。外部查询未完成时执行预检会拒绝继续。
+
 ## 原盘与随盘资源
 
 先确认电影盘使用独立目录，保留原有目录名和文件名。例如下面的两张 DVD 共用一份作品说明。每张盘都保留自己的菜单、视频和空音频目录。
