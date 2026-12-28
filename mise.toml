@@ -87,3 +87,7 @@ run = "python -m reelnester resume"
 [tasks.rollback]
 description = "Reverse a recorded move batch for a specific --run-id"
 run = "python -m reelnester rollback"
+
+[tasks.benchmark]
+description = "Measure M1–M9 on synthetic data and gate the distribution on file safety"
+run = "python -m tests.benchmark"

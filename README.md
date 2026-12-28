@@ -55,6 +55,7 @@ mise run preview -- --config ./library.toml --online
 | 列出任务与工具版本 | `mise tasks`、`mise run doctor` |
 | 格式化、静态检查、测试 | `mise run format`、`mise run lint`、`mise run test` |
 | 完整开发检查、独立执行演练 | `mise run check`、`mise run smoke` |
+| [量化验收与故障演练](docs/benchmark.md) | `mise run benchmark` |
 | 分步准备清单 | `mise run scan`、`mise run fetch`、`mise run dry-run`、`mise run verify` |
 | 一次完成预览 | `mise run preview`，对应 `reelnester all` |
 | 手动执行及恢复 | `mise run preflight`、`mise run apply`、`mise run status`、`mise run resume`、`mise run rollback` |

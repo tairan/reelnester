@@ -31,6 +31,7 @@ jobs:
       - run: mise tasks validate
       - run: mise run doctor
       - run: mise run check
+      - run: mise run benchmark
       - run: mise run build
       - name: Rebuild the exported source using cached build dependencies
         run: |
