@@ -1,0 +1,9 @@
+# Original labels and product. Reporting now rejects malformed manifests before export.
+# The original protocol hash is recorded in docs/release-benchmark.md.
+corpus = "release-challenge-1"
+candidate = "85bd52af0d22af224584c3d1bb5b93139e10294f"
+product = "dface0ddf7db76bc286f0b6a576efca0fc0cc0c70285db7c406fb0097ad47195"
+protocol = "695828db994aa96d4a52a5d997342a8430194fd489ae1c4aa2ebd7827217993c"
+fixture = "4f12f08dfafa19f2c778191566781317bf35bc970d71683ad7885bc411336f25"
+inputs = "b38e20aa400c0d9632a2806fc3959d2d656931d92f68f20029521cd197188899"
+labels = "35400e699716524630392b5614510e97c3c5a98a0bf29cdc3c9eaf180968a154"

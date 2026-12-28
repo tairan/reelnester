@@ -157,3 +157,7 @@ run = "python -m reelnester rollback"
 [tasks.benchmark]
 description = "Measure M1–M9 on synthetic data and gate the distribution on file safety"
 run = "python -m tests.benchmark"
+
+[tasks.release-benchmark]
+description = "Reproduce the independent v1.0 assessment in a new --out directory"
+run = "python -B -m tests.release_benchmark"

@@ -43,6 +43,10 @@ jobs:
           umask 022
           mise run build
           (cd dist && sha256sum --check SHA256SUMS)
+      - name: Measure the public challenge and verify file safety from the source export
+        run: |
+          cd dist/source
+          python -B -m tests.release_benchmark --regression --out "$RUNNER_TEMP/release-benchmark"
       - name: Rebuild offline, install outside the checkout and rehearse upgrade and recovery
         run: |
           umask 077
