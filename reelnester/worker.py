@@ -222,7 +222,13 @@ def _stage(db, m, status):
 
 
 def _contents(fd, m):
-    return {name: _stat(fd, name, m) for name in os.listdir(fd)}
+    # A reused directory stream can omit newly linked names on Btrfs. Reopen
+    # the pinned directory itself, never its potentially replaced pathname.
+    view = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    try:
+        return {name: _stat(view, name, m) for name in os.listdir(view)}
+    finally:
+        os.close(view)
 
 
 def _prepare_links(root, db, m, status, tree, ops, stage, undo):

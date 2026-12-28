@@ -80,6 +80,24 @@ class WorkerTest(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.assertEqual(snapshot(self.root), self.rows)
 
+    def test_stage_inventory_uses_a_fresh_view_of_the_pinned_directory(self):
+        # On Btrfs the first read after adding links can reuse the previous empty view.
+        stage = self.base / "stage"
+        stage.mkdir()
+        fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        self.assertEqual(worker._contents(fd, self.manifest), {})
+        (stage / "p0").hardlink_to(self.root / self.src)
+        stage.rename(self.base / "pinned")
+        stage.mkdir()
+        listdir = os.listdir
+
+        def stale_view(handle):
+            return [] if handle == fd else listdir(handle)
+
+        with patch.object(worker.os, "listdir", side_effect=stale_view):
+            self.assertEqual(worker._contents(fd, self.manifest), {"p0": self.rows[self.src]})
+
     def test_apply_and_reverse(self):
         result = self.call("apply")
         self.assertEqual(result["state"], "applied")
