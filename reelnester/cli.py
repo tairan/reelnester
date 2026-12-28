@@ -124,6 +124,29 @@ def parser():
     policy.add_argument(
         "--allow-ssh", action="store_true", help="allow read-only source checks over SSH"
     )
+    feedback = commands.add_parser("feedback", help="test one scoped TV alias from manual corrections")
+    feedback.add_argument("--config", required=True, type=Path)
+    action = feedback.add_mutually_exclusive_group(required=True)
+    action.add_argument("--example", metavar="SOURCE", help="one corrected relative source in the group")
+    action.add_argument(
+        "--revert", "--disable", metavar="PLAN_ID", help="disable and restore the previous preview"
+    )
+    feedback.add_argument("--truth", type=Path, help="independent holdout labels for this preview")
+    feedback.add_argument(
+        "--exclude",
+        action="append",
+        nargs=2,
+        metavar=("SOURCE", "REASON"),
+        help="keep this exact uncorrected source out of the rule (repeatable)",
+    )
+    feedback.add_argument("--enable", metavar="FINGERPRINT", help="approve this successful trial")
+    feedback.add_argument(
+        "--confirm",
+        action="append",
+        metavar="SOURCE",
+        help="with --enable, individually confirm each promoted video missing an identity label",
+    )
+    feedback.add_argument("--allow-ssh", action="store_true", help="allow a read-only remote inventory")
     picture = commands.add_parser(
         "picture", help="compare aligned picture samples without changing a plan"
     )
@@ -213,6 +236,10 @@ def main(argv=None):
             from . import policy
 
             result = policy.command(configure(args.pop("config")), **args)
+        elif command == "feedback":
+            from . import feedback
+
+            result = feedback.command(configure(args.pop("config")), **args)
         elif command == "picture":
             from . import picture
 

@@ -147,7 +147,7 @@ def _read_journal(journal):
     }
 
 
-def _native(root, journal=None, *, archive_roots=(), storage=False):
+def _native(root, journal=None, *, archive_roots=(), storage=False, tracked=()):
     import os
     import re
     import stat
@@ -201,6 +201,8 @@ def _native(root, journal=None, *, archive_roots=(), storage=False):
                     "size": info.st_size,
                 }
                 rows[path] = row
+                if kind == "file" and path in tracked:
+                    row["ctime"] = info.st_ctime_ns
                 if storage and kind == "file":
                     row.update(
                         ctime=info.st_ctime_ns,
@@ -241,7 +243,7 @@ def _native(root, journal=None, *, archive_roots=(), storage=False):
     }
 
 
-def _remote(source, *, archive_roots=()):
+def _remote(source, *, archive_roots=(), tracked=()):
     # Shell arguments are fixed. Roots and journal names travel as quoted
     # Python string literals over stdin, never inside an SSH shell command.
     code = "\n".join(
@@ -254,7 +256,8 @@ def _remote(source, *, archive_roots=()):
             f"VIDEO = {sorted(VIDEO)!r}",
             inspect.getsource(_native),
             f"journal = Path({source.journal!r}).expanduser() if {bool(source.journal)!r} else None",
-            f"print(json.dumps(_native(Path({source.root!r}), journal, archive_roots={archive_roots!r})))",
+            f"print(json.dumps(_native(Path({source.root!r}), journal, "
+            f"archive_roots={archive_roots!r}, tracked=set({sorted(tracked)!r}))))",
         ]
     )
     result = subprocess.run(
@@ -282,13 +285,15 @@ def _remote(source, *, archive_roots=()):
     return json.loads(result.stdout)
 
 
-def _scan(source, *, archive_roots=(), storage=False):
+def _scan(source, *, archive_roots=(), storage=False, tracked=()):
     require(not storage or not source.host, "storage metrics need a local or mounted volume")
     if source.host:
-        data = _remote(source, archive_roots=archive_roots)
+        data = _remote(source, archive_roots=archive_roots, tracked=tracked)
     else:
         journal = Path(source.journal).expanduser().resolve() if source.journal else None
-        data = _native(Path(source.root), journal, archive_roots=archive_roots, storage=storage)
+        data = _native(
+            Path(source.root), journal, archive_roots=archive_roots, storage=storage, tracked=tracked
+        )
     require(data["root"] == source.root, "wrong source root")
     if source.journal:
         m = data["manifest"]
@@ -578,9 +583,9 @@ def load(db: sqlite3.Connection, scan_id=None):
     return dict(snapshot, scan_id=scan_id)
 
 
-def verify(snapshot, source: Source):
-    """Read the live tree again, separating media changes from system noise."""
-    data = _scan(source)
+def verify(snapshot, source: Source, *, ctimes=None):
+    """Compare live identities. A None timestamp requests the initial observation."""
+    data = _scan(source, tracked=ctimes) if ctimes else _scan(source)
     require(
         (data["root"], data["root_inode"], data["fingerprint"])
         == (snapshot["root"], snapshot["root_inode"], snapshot["baseline_fingerprint"]),
@@ -594,6 +599,9 @@ def verify(snapshot, source: Source):
     changed = {
         p for p in same if identity(old[p]) != identity(new[p]) or old[p].get("nfo") != new[p].get("nfo")
     }
+    if ctimes:
+        observed = {p: new[p].get("ctime") for p in ctimes if p in same}
+        changed.update(p for p, t in observed.items() if t is None or ctimes[p] not in (None, t))
     changes = {"added": new.keys() - old.keys(), "missing": old.keys() - new.keys(), "changed": changed}
     output = {k: sorted(p for p in v if not system(p)) for k, v in changes.items()}
     output["system"] = {k: sorted(p for p in v if system(p)) for k, v in changes.items()}
@@ -604,6 +612,8 @@ def verify(snapshot, source: Source):
         and (old[p]["mtime"], old[p]["size"]) != (new[p]["mtime"], new[p]["size"])
     )
     output["device"] = data["device"]
+    if ctimes:
+        output["ctime"] = observed
     output["ok"] = not any(changes.values())
     return output
 

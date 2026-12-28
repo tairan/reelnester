@@ -103,7 +103,7 @@ def check_inputs(db, settings, index, plan, bundle, *, reviewing=False):
     orders = pipeline.release_orders(settings)
     require(orders == bundle["facts"].get("orders", []), "release orders changed, regenerate preview")
     signals = extract(index["rows"], bundle["streams"], orders=orders)
-    if reviewing or "batch_review" in bundle or "policy" in bundle:
+    if reviewing or {"batch_review", "policy", "feedback"} & bundle.keys():
         # Interactive decisions use one persistent configuration across review and preflight.
         if not settings.archive:
             require(settings.baseline_scan == index["baseline_run"], "review baseline changed")

@@ -253,13 +253,13 @@ def _retrieval(subject):
     return Decision("检索未完成，无法排除其他候选", evidence=tuple(failures + remaining))
 
 
-def _decide(sig: Signal, facts, episodes):
+def _decide(sig: Signal, facts, episodes, *, nominated=None):
     ref = facts["corrections"].get(sig.path)
     if ref and ref.get("hold"):
         return Decision("复核记录要求保留", evidence=(ref["source"],))
     if sig.blocked or (not ref and sig.conflicts):
         return Decision("、".join(sig.conflicts))
-    subject = facts["subjects"].get(digest(sig.key))
+    subject = nominated or facts["subjects"].get(digest(sig.key))
     if not subject and not ref:
         return Decision("缺少检索记录")
     if ref and applies(sig, facts.get("orders", ())):
@@ -302,7 +302,8 @@ def _decide(sig: Signal, facts, episodes):
             valid.append(result)
     if not valid:
         return Decision(_reason(rejected), evidence=tuple(observations), rejected=rejected)
-    if len(valid) > 1 and not direct:
+    # A learned alias is not independent evidence against a second valid work.
+    if len(valid) > 1 and not direct and not nominated:
         valid = _disambiguate(sig, valid, facts, subject, episodes, rejected)
     if len(valid) > 1:
         return Decision(
@@ -339,7 +340,10 @@ def _decide(sig: Signal, facts, episodes):
     return Decision("已核对复核记录与 TMDB" if ref else "作品与元数据一致", media, proof, rejected)
 
 
-def resolve(signals, facts):
+def resolve(signals, facts, *, feedback=None):
+    if feedback:
+        from . import feedback_rules
+
     episodes = Episodes(signals, facts)
     failures = defaultdict(list)
     for job, error in facts.get("unavailable", ()):
@@ -351,6 +355,21 @@ def resolve(signals, facts):
     decisions = {}
     for path, sig in sorted(signals.items()):
         decision = _decide(sig, facts, episodes)
+        if (
+            feedback
+            and feedback["version"] == feedback_rules.VERSION
+            and not feedback["blockers"]
+            and not decision.media
+            and path in feedback["matches"]
+            and path not in facts["corrections"]
+            and feedback["matches"][path]["episode"] == sig.episode
+            and feedback_rules.in_scope(path, feedback["scope"])
+        ):
+            subject, source = feedback_rules.nomination(sig, facts, feedback)
+            if subject:
+                trial, _ = feedback_rules.check_match(sig, facts, episodes, feedback, subject)
+                if trial:
+                    decision = replace(trial, evidence=(source, *trial.evidence))
         kind = facts["corrections"].get(path, {}).get("kind", sig.kind)
         alternatives = tuple(f"TMDB {kind}/{i} · {why}" for i, why in sorted(decision.rejected.items()))
         missing = tuple(

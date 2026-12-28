@@ -193,13 +193,24 @@ def render(report: dict) -> str:
         color = ' class="bad"' if count else ""
         links.append(f'<a href="#snapshot-{number}"{color}>{_title(number)} · {note}</a>')
     comparisons = "".join(_snapshot(i, item) for i, item in enumerate(snapshots))
+    body = f"""  <div class="line"><h1>策略回测</h1>{state}</div>
+  {_rules(report["rules"])}
+  <p class="muted">本页不会启用策略或移动文件。未标注的判断无法核实，回测通过不代表准确率达标。</p>
+  {guide}
+  <nav aria-label="跳转到快照">{"".join(links)}</nav>
+  {comparisons}"""
+    return document("策略回测预览", body)
+
+
+def document(title, body):
+    """Wrap escaped trial content in the same self-contained, script-free page."""
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; style-src {_policy(_CSS)}">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>策略回测预览 · ReelNester</title>
+<title>{_text(title)} · ReelNester</title>
 <style>{_CSS}</style>
 </head>
 <body>
@@ -212,12 +223,7 @@ def render(report: dict) -> str:
   <span>离线 · 仅预览</span>
 </div></header>
 <main class="wrap">
-  <div class="line"><h1>策略回测</h1>{state}</div>
-  {_rules(report["rules"])}
-  <p class="muted">本页不会启用策略或移动文件。未标注的判断无法核实，回测通过不代表准确率达标。</p>
-  {guide}
-  <nav aria-label="跳转到快照">{"".join(links)}</nav>
-  {comparisons}
+{body}
   <footer lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</footer>
 </main>
 </body></html>"""

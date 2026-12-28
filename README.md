@@ -61,6 +61,7 @@ mise run preview -- --config ./library.toml --online
 | [预览已到齐的新文件](docs/arrivals.md) | `mise run arrivals -- --config ./intake.toml --policy ./arrivals.toml` |
 | [选择播放器命名模板、验收后刷新](docs/players.md) | `mise run refresh -- --help`，默认只预览 |
 | [按作品回测选版和命名规则](docs/policy.md) | `mise run policy -- --config library.toml --rules rules.toml`，打开返回的离线对比页 |
+| [从人工校正回测剧集别名](docs/feedback.md) | `mise run feedback -- --config library.toml --example 已校正的相对路径 --truth truth.json` |
 | [比较实际画质和设备限制](docs/picture.md) | 本地预览开启 `best_version` 和 `compare_content` 后，运行 `mise run picture -- --config library.toml` |
 | [从另一版追加音轨和内封字幕](docs/remux.md) | `mise run remux -- --config library.toml --donor 相对路径.mkv` 列出轨道，确认指纹后生成独立 MKV |
 | [从待复核视频提取片名线索](docs/clues.md) | `mise run clues -- --config library.toml --targets targets.json`，按需选取本地字幕、画面或英语语音 |

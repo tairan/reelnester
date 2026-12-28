@@ -164,6 +164,25 @@ def calculate(index, bundle, *, postponed=None):
     require(index["scan_id"] == bundle["scan_id"], "evidence for a different snapshot")
     choices = postponed
     batch = bundle.get("batch_review")
+    feedback = bundle.get("feedback")
+    if "feedback" in bundle:
+        from .feedback_rules import derive
+
+        require(
+            isinstance(feedback, dict) and not ({"batch_review", "policy"} & bundle.keys()),
+            "feedback requires the original preview",
+        )
+        base = dict(bundle)
+        del base["feedback"]
+        control = calculate(index, base).plan
+        rule = feedback["rule"]
+        require(
+            feedback["base_plan_id"] == control["plan_id"]
+            and feedback["base_evidence_id"] == control["evidence_id"]
+            and not rule["blockers"]
+            and rule == derive(index, base, control, rule["example"], feedback["exclude"]),
+            "feedback no longer matches its original corrections",
+        )
     if "batch_review" in bundle:
         from . import batch_decisions, batch_groups
 
@@ -183,7 +202,7 @@ def calculate(index, bundle, *, postponed=None):
         groups = batch_groups.build(index, base, original.plan, original.review)
         choices = batch_decisions.expand(groups, batch["actions"])
     signals = extract(index["rows"], bundle["streams"], orders=bundle["facts"].get("orders", ()))
-    decisions = resolve(signals, bundle["facts"])
+    decisions = resolve(signals, bundle["facts"], feedback=feedback["rule"] if feedback else None)
     catalog = Catalog.from_records(bundle["catalog"])
     quality = bundle.get("quality")
     require(quality is None or quality["policy"] == POLICY, "unknown version policy")
@@ -208,6 +227,7 @@ def calculate(index, bundle, *, postponed=None):
         choices=choices,
         batch_review=batch,
         policy=policy,
+        feedback=feedback,
         policy_holds=bundle.get("policy_holds"),
     )
     reasons = {p: {str(k): v for k, v in d.rejected.items()} for p, d in decisions.items() if d.rejected}
@@ -239,7 +259,7 @@ def retire_preflight(folder, next_plan=None):
             prior = None
         if isinstance(prior, dict) and (
             prior.get("plan_id") == next_plan["plan_id"]
-            or not ({"batch_review", "policy"} & (prior.keys() | next_plan.keys()))
+            or not ({"batch_review", "policy", "feedback"} & (prior.keys() | next_plan.keys()))
         ):
             return
     write(proof, dict(status="superseded", fingerprint=None))
@@ -288,6 +308,7 @@ def _replay(index, bundle, settings):
         "batch_review",
         "probe_policy",
         "policy",
+        "feedback",
         "policy_holds",
     ):
         if key in bundle:
@@ -497,7 +518,11 @@ def _assess(repeat, bundle, settings, *, live):
         queries=len(bundle["queries"]),
         unavailable=sum(q["error"] is not None for q in bundle["queries"]),
         providers=dict(Counter(q["key"][0] for q in bundle["queries"])),
-        live=inventory.verify(repeat.index, settings.source) if live else None,
+        live=inventory.verify(
+            repeat.index, settings.source, ctimes=bundle.get("feedback", {}).get("ctime")
+        )
+        if live
+        else None,
     )
     report["ok"] = (
         not report["projected_moves"]
@@ -514,9 +539,10 @@ def _record_verification(folder, repeat, projected, report):
 
 
 def _preview_evidence(db, state, scan_id, requested):
-    """Do not reactivate an archived policy through the newest-evidence fallback."""
+    """Do not reactivate an archived rule through the newest-evidence fallback."""
     eid, bundle = repository.evidence(db, scan_id, requested)
-    if "policy" not in bundle:
+    key = "feedback" if "feedback" in bundle else "policy"
+    if key not in bundle:
         return eid, bundle
     active = {}
     if (state / "plan.json").is_file():
@@ -524,9 +550,9 @@ def _preview_evidence(db, state, scan_id, requested):
         if active["scan_id"] != scan_id:
             active = {}
     if requested:
-        require(active.get("policy") == bundle["policy"], "inactive policy, backtest and enable first")
+        require(active.get(key) == bundle[key], f"inactive {key}, backtest and enable first")
         return eid, bundle
-    selected = active.get("evidence_id", bundle["policy"]["base_evidence_id"])
+    selected = active.get("evidence_id", bundle[key]["base_evidence_id"])
     return repository.evidence(db, scan_id, selected)
 
 

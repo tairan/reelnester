@@ -315,6 +315,14 @@ class SourceTest(unittest.TestCase):
         with patch.object(subprocess, "run", emulate):
             remote = inv.capture(self.db, src)
             self.assertTrue(inv.verify(remote, src)["ok"])
+            observed = inv.verify(remote, src, ctimes={"a.mkv": None})
+            current = (folder / "a.mkv").stat().st_ctime_ns
+            self.assertEqual(observed["ctime"], {"a.mkv": current})
+            self.assertTrue(inv.verify(remote, src, ctimes=observed["ctime"])["ok"])
+            expired = inv.verify(remote, src, ctimes={"a.mkv": current - 1})
+            self.assertFalse(expired["ok"])
+            self.assertEqual(expired["changed"], ["a.mkv"])
+        self.assertNotIn("ctime", remote["rows"]["a.mkv"])
         self.assertEqual(remote["rows"]["a.mkv"]["change"], "new")
         with self.assertRaisesRegex(ValueError, "source mismatch"):
             inv.capture(self.db, inv.Source(str(folder)), baseline_scan=remote["scan_id"])

@@ -19,6 +19,7 @@ _OUTPUTS = (
     "subtitle-copies",
     "metadata",
     "policy",
+    "feedback",
     "projected",
     "repeat",
     "cache",
