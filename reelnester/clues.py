@@ -44,13 +44,17 @@ def _release_text(value):
     return re.sub(r"[\s\[\]()（）［］【】]+", " ", path_key(value)).strip()
 
 
+def _known_label(label):
+    return arrival_groups.release_label(label) or bool(_AUDIO.fullmatch(label))
+
+
 def _release_stem(value):
     """Remove only complete trailing labels, keeping unknown words and bonus markers."""
     text = _release_text(value)
     while True:
         for sep in re.finditer(r"[._ -]+", text):
             label = text[sep.end() :]
-            if sep.start() and (arrival_groups.release_label(label) or _AUDIO.fullmatch(label)):
+            if sep.start() and _known_label(label):
                 text = text[: sep.start()]
                 break
         else:
@@ -63,9 +67,11 @@ def _work_name(label):
 
 
 def _technical_prefix(tail):
-    # Recognize a label in "1080p花絮" only after isolating a role token.
-    token = re.split(r"(?<=[a-z0-9])(?=[\u3400-\u9fff])", tail, maxsplit=1)[0]
-    return arrival_groups._release_tag(token)
+    # A known label can end in punctuation or Han text (HDR10+, 全12集).
+    # Check complete prefixes only after isolating a role, never split a title.
+    return arrival_groups._release_tag(tail) or any(
+        _known_label(tail[: m.start()]) for m in re.finditer(r"[\u3400-\u9fff]", tail) if m.start()
+    )
 
 
 def _supplement(path):

@@ -164,6 +164,18 @@ class Workflow(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(clues._supplement(path + ".mkv"))
 
+    def test_role_boundary_uses_whole_known_labels_before_han_text(self):
+        for label in ("HDR10+", "HDR10", "国粤双语", "全12集", "AAC2.0", "TrueHD7.1", "H.264"):
+            for unknown in ("花絮", "未知", "未标注"):
+                suffix = label + unknown
+                for path in (
+                    f"Unknown/Unknown-花絮.{suffix}",
+                    f"Bonus (2020)/Bonus.{suffix}",
+                    f"Unknown/Extras.{suffix}/Leaf/Clip",
+                ):
+                    with self.subTest(path=path):
+                        self.assertTrue(clues._supplement(f"_Incoming/{path}.mkv"))
+
     def test_audio_channel_labels_require_an_audio_codec(self):
         for tag in (
             "AAC.2.0",
@@ -218,6 +230,9 @@ class Workflow(unittest.TestCase):
             "Bonus (2020)/Bonus.1080p未标注",
             "Bonus (2020)/Bonus.H.264未标注",
             "Bonus (2020)/Bonus.1080p花絮",
+            "Bonus (2020)/Bonus.HDR10+未标注",
+            "Unknown/Unknown-featurette.HDR10+花絮",
+            "Unknown/Extras.HDR10+未标注/Leaf/Clip",
             "Unknown/Extras.1080p未标注/Disc/Film",
             "Bonus (2020)/Bonus(2021).1080p",
             "Bonus (2020)/Bonus[2021].1080p",
