@@ -142,6 +142,13 @@ class Policy(unittest.TestCase):
         self.assertEqual(
             check(dict(row, languages=["es"]), video=multiple, text=spanish), "insufficient"
         )
+        # A same-label track with unrelated dialogue must not hide a proven language conflict.
+        bilingual = dict(info, tracks=[track, dict(track, language="spa", index=2)])
+        for text, status in ((cues, "language"), (spanish, "aligned")):
+            evidence = subtitles._timing(
+                dict(row, languages=["es"]), text, bilingual, {1: cues, 2: spanish}
+            )
+            self.assertEqual(evidence["status"], status)
         for data in (
             dict(row, forced=True),
             dict(row, sdh=True),
@@ -179,6 +186,52 @@ class Workflow(unittest.TestCase):
 
     def copy(self, plan, path, code=0):
         return self.run_command("subtitle-copy", "--plan-id", plan, "--path", path, code=code)
+
+    def test_episode_title_is_never_used_as_a_language_hint(self):
+        for p in (ORIGINAL, DRIFT, LATE, MISTAGGED, CUT):
+            (self.root / p).unlink()
+        season = self.state / "cache" / cache_name(("season", 901, 1))
+        seed = read(season)
+        video, sub = VIDEO, FIXED
+        for title, label, codes, status in (
+            ("It", ".eng", ["en"], "fixed_offset"),
+            ("Us", "", [], "insufficient"),
+        ):
+            seed["value"][0].update(name=title, en=title, runtime=2)
+            write(season, seed)
+            stem = STEM + "." + title
+            new_video, new_sub = stem + ".mkv", stem + label + ".srt"
+            (self.root / video).rename(self.root / new_video)
+            (self.root / sub).rename(self.root / new_sub)
+            video, sub = new_video, new_sub
+            with self.subTest(title=title):
+                run = self.run_command("all", "--probe")
+                plan = read(self.state / "plan.json")
+                self.assertEqual(plan["entries"][video]["media"]["episode_name"], title)
+                check = plan["subtitles"]["external"][sub]
+                self.assertEqual(
+                    (check["suffix"], check["languages"], check["status"]), (label, codes, status)
+                )
+                if label:
+                    self.assertEqual(plan["entries"][sub]["status"], "review")
+                    self.assertEqual(self.copy(run["plan_id"], sub)["offset_ms"], 2000)
+                else:
+                    self.assertIn("no verified", self.copy(run["plan_id"], sub, code=2))
+
+    def test_archive_increment_does_not_bind_common_episode_titles(self):
+        stem = "TV Shows/Night Ferry (2019)/Season 01/Night Ferry (2019) - S01E01 - Crossing"
+        (self.root / stem).parent.mkdir(parents=True)
+        render(self.root, stem + ".mkv", "1280x720")
+        render(self.root, stem + " [1080p].mkv", "1920x1080")
+        shutil.rmtree(self.root / "_Incoming")
+        scan = self.run_command("scan")
+        sub = stem + "-en.srt"
+        (self.root / sub).write_bytes(dialogue())
+        self.run_command("all", "--probe", "--baseline-scan", scan["scan_id"])
+        plan = read(self.state / "plan.json")
+        self.assertEqual(plan["subtitles"]["external"][sub]["status"], "unbound")
+        self.assertEqual(plan["entries"][sub]["status"], "review")
+        self.assertNotIn("related", plan["entries"][sub])
 
     def test_generic_name_with_another_resolved_release_never_exports(self):
         second = "_Incoming/Night.Ferry.2019.S01E01.1080p.mkv"

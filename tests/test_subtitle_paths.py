@@ -138,6 +138,109 @@ class SubtitlePaths(unittest.TestCase):
                 self.assertFalse(sources[plain]["owner"])
                 self.assertEqual(sources[explicit]["owner"], other)
 
+    def test_title_words_are_not_language_tags(self):
+        for title, suffix, languages in (
+            ("It", ".eng", {"en"}),
+            ("Us", "", set()),
+            ("It&Us", "", set()),
+        ):
+            with self.subTest(title=title):
+                stem = f"{BASE}.{title}"
+                owner, sub = stem + ".mkv", stem + suffix + ".srt"
+                index = snapshot(owner, sub)
+                decision = episode()
+                decision.media.update(episode_en=title)
+                decisions = {owner: decision}
+                source = companions.subtitle_sources(index["rows"], decisions=decisions)[sub]
+                self.assertEqual(source["owner"], owner)
+                self.assertEqual(source["suffix"], suffix)
+                self.assertEqual(
+                    companions.languages(companions.subtitle_tags(sub, source["suffix"])), languages
+                )
+                result, _ = plan_library(index, extract(index["rows"], {}), decisions, Catalog())
+                self.assertEqual(result["entries"][sub]["target"], DEST + suffix + ".srt")
+
+    def test_shared_role_and_script_suffixes_survive_a_renamed_video(self):
+        for labels in (
+            ".zh-Hans.en.forced.SDH",
+            ".eng.forced",
+            ".en.sdh",
+            ".forced",
+            ".zh-Hant",
+            ".简体中文",
+        ):
+            with self.subTest(labels=labels):
+                stem = BASE + labels
+                index = snapshot(stem + ".mkv", stem + ".srt")
+                self.assertEqual(plan(index)["entries"][stem + ".srt"]["target"], DEST + labels + ".srt")
+        title = "It"
+        stem = BASE + "." + title + ".eng.forced"
+        video, sub = stem + ".mkv", stem + ".srt"
+        index = snapshot(video, sub)
+        decision = episode()
+        decision.media.update(episode_name=title)
+        source = companions.subtitle_sources(index["rows"], decisions={video: decision})[sub]
+        self.assertEqual(source["suffix"], ".eng.forced")
+
+    def test_roles_can_extend_labels_already_shared_with_the_owner(self):
+        for title, common, tail in (
+            ("Crossing", ".eng", ".forced"),
+            ("Crossing", ".zh-Hans.en", ".forced.SDH"),
+            ("It", ".eng.forced", ".SDH"),
+            ("Us", "", ".forced"),
+            ("Crossing", ".forced", ".eng"),
+            ("Crossing", ".SDH", ".en"),
+        ):
+            with self.subTest(title=title, common=common):
+                stem = f"{BASE}.{title}{common}"
+                video, sub = stem + ".mkv", stem + tail + ".srt"
+                index = snapshot(video, sub)
+                decision = episode()
+                decision.media.update(episode_name=title)
+                decisions = {video: decision}
+                source = companions.subtitle_sources(index["rows"], decisions=decisions)[sub]
+                self.assertEqual(source["suffix"], common + tail)
+                result, _ = plan_library(index, extract(index["rows"], {}), decisions, Catalog())
+                self.assertEqual(result["entries"][sub]["target"], DEST + common + tail + ".srt")
+
+    def test_unknown_shared_word_is_not_track_language_evidence(self):
+        for title in ("It", "Us", "French"):
+            with self.subTest(title=title):
+                stem = DEST + "." + title
+                names = [stem + sep + "eng.srt" for sep in "._-"]
+                index = snapshot(stem + ".srt", *names, existing=[stem + ".mkv"])
+                sources = companions.subtitle_sources(index["rows"])
+                self.assertEqual(sources[stem + ".srt"]["suffix"], "")
+                for p in names:
+                    self.assertEqual(sources[p]["suffix"], ".eng")
+
+    def test_archived_episode_title_cannot_distinguish_two_existing_editions(self):
+        for label in ("1080p", "Extended"):
+            with self.subTest(label=label):
+                plain = DEST + " - Crossing"
+                edition = f"{plain} [{label}]"
+                sub, specific = plain + "-en.srt", edition + "-en.srt"
+                index = snapshot(sub, specific, existing=[plain + ".mkv", edition + ".mkv"])
+                self.assertFalse(extract(index["rows"], {}))
+                sources = companions.subtitle_sources(index["rows"])
+                self.assertFalse(sources[sub]["owner"])
+                self.assertEqual(sources[specific]["owner"], edition + ".mkv")
+                entries = plan(index)["entries"]
+                self.assertEqual(entries[sub]["status"], "review")
+                self.assertNotIn("related", entries[sub])
+                self.assertEqual(entries[specific]["related"], edition + ".mkv")
+
+    def test_shared_technical_words_are_not_a_distinguishing_version(self):
+        for title in ("The Web", "Korean", "In the Web", "1080p"):
+            with self.subTest(title=title):
+                stem = DEST + " - " + title
+                other = stem + " [Extended]"
+                plain, specific = stem + ".eng.srt", other + ".eng.srt"
+                index = snapshot(plain, specific, existing=[stem + ".mkv", other + ".mkv"])
+                sources = companions.subtitle_sources(index["rows"])
+                self.assertEqual(sources[plain]["owner"], "")
+                self.assertEqual(sources[specific]["owner"], other + ".mkv")
+
     def test_candidates_preserve_language_script_accessibility_and_nested_paths(self):
         folder = ROOT + "/Subs/English/SDH/"
         first = folder + STEM + ".srt"

@@ -51,31 +51,38 @@ def _timing(record, cues, video, tracks):
     )
     if len(labels) != 1:
         return fallback
-    roles = [t for t in video["tracks"] if t["forced"] == record["forced"] and t["sdh"] == record["sdh"]]
-    matches = [t for t in roles if companions.languages(t["language"].split("-")[0]) == set(labels)]
-    if not matches:
-        # A different track language is normal for a translation. Require matching dialogue.
-        for track in roles:
-            if track["index"] not in tracks or not companions.languages(track["language"].split("-")[0]):
-                continue
-            other = subtitle_text.compare(cues, tracks[track["index"]])
-            if other["status"] != "insufficient":
-                return dict(
-                    other,
-                    status="language",
-                    reference=track["index"],
-                    reason="多段相同对白的内外语言标签相互冲突，需人工核实",
-                )
-    if len(matches) != 1 or matches[0]["index"] not in tracks:
-        return fallback
-    index = matches[0]["index"]
-    reference = tracks[index]
-    if max(end for _, end, _ in reference) > duration:
-        return fallback
-    result = subtitle_text.compare(cues, reference)
-    if outside and result["status"] in {"insufficient", "aligned"}:
-        return fallback
-    return dict(result, reference=index)
+    matching, others = [], []
+    for t in video["tracks"]:
+        if t["forced"] != record["forced"] or t["sdh"] != record["sdh"]:
+            continue
+        language = companions.languages(t["language"].split("-")[0])
+        if language == set(labels):
+            matching.append(t["index"])
+        elif language and t["index"] in tracks:
+            others.append(t["index"])
+    if len(matching) == 1 and matching[0] in tracks:
+        index = matching[0]
+        reference = tracks[index]
+        if max(end for _, end, _ in reference) <= duration:
+            result = subtitle_text.compare(cues, reference)
+            if result["status"] != "insufficient":
+                if outside and result["status"] == "aligned":
+                    return fallback
+                return dict(result, reference=index)
+            if not outside:
+                fallback = dict(result, reference=index)
+    # An unrelated same-label track cannot disprove matching dialogue on another language.
+    # Different languages can only veto, never supply the offset for an export.
+    for index in others:
+        other = subtitle_text.compare(cues, tracks[index])
+        if other["status"] != "insufficient":
+            return dict(
+                other,
+                status="language",
+                reference=index,
+                reason="多段相同对白的内外语言标签相互冲突，需人工核实",
+            )
+    return fallback
 
 
 def _measure(root, path, row, source, video, tracks, *, native):

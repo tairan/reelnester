@@ -79,8 +79,36 @@ def _episode_stem(stem, media):
         titles = _titles(media.get("episode_name"), media.get("episode_en"))
         if any(title_key(base) in titles for base, _ in _names(rest, ".srt")):
             rest = ""
-    generic = not CUT.search(prefix) and (not rest or _labels(rest))
-    return episode, (title or None, year[0] if year else None, season), generic
+    # Existing episodes often have no decision. A free-form title after the
+    # episode number does not distinguish a release without an edition marker.
+    markers = {title_key(m[0]) for text in (prefix, rest) for m in CUT.finditer(text)}
+    return episode, (title or None, year[0] if year else None, season), markers
+
+
+def _shared_suffix(names, explicit, media):
+    """Retain shared labels, including roles extended only on the subtitle."""
+    longest = next((tag for _, tag in names if tag), "")
+    if longest == explicit:
+        return explicit
+    if media:
+        stem = names[0][0]
+        marker = SE.search(stem) or EO.search(stem)
+        if marker:
+            start = marker.end()
+            titles = _titles(media.get("episode_name"), media.get("episode_en"))
+        else:
+            start = 0
+            titles = work_titles({"name": "", **media})
+        for base, suffix in names:
+            if len(suffix) >= len(explicit) and title_key(base[start:]) in titles:
+                return suffix
+    else:
+        # An archived owner may have no metadata. A single shared word
+        # such as It or Us is not independent evidence of a language.
+        common = longest[: len(longest) - len(explicit)]
+        if re.fullmatch(r"\.[a-zA-Z]+", common) and languages(common):
+            return explicit
+    return longest
 
 
 def subtitle_sources(rows, *, excluded=(), decisions=None):
@@ -88,7 +116,7 @@ def subtitle_sources(rows, *, excluded=(), decisions=None):
     excluded = set(excluded)
     matches, pairs = defaultdict(list), defaultdict(list)
     branches, files, incomplete = set(), {}, set()
-    editions, raw, known, counts = {}, defaultdict(list), {}, Counter()
+    editions, raw, known, verified = {}, defaultdict(list), {}, defaultdict(list)
     for src, row in sorted(rows.items()):
         if (
             row["kind"] != "file"
@@ -111,7 +139,7 @@ def subtitle_sources(rows, *, excluded=(), decisions=None):
                     matches[folder, path_key("".join(variant.groups()))].append((src, True))
             if media:
                 known[src] = media["kind"], media["id"], media["season"], media["episode"]
-                counts[folder, known[src]] += 1
+                verified[folder, known[src]].append(src)
         elif ext in _SUBS:
             files[src] = path
             if ext in _PAIR:
@@ -121,14 +149,19 @@ def subtitle_sources(rows, *, excluded=(), decisions=None):
         elif download_marker(path):
             incomplete.add(path_key(str(path.with_suffix(""))))
 
-    def contested(video):
-        # Confirmed numbering may differ from the filename for a mapped release.
+    def contested(video, variant):
+        # Every plausible competitor must lack at least one of this video's
+        # edition markers. Shared title words like "Web" cannot identify a cut.
         folder = parent(video)
-        if video in known and counts[folder, known[video]] > 1:
+        number, fields, markers = editions[video]
+
+        def ambiguous(other):
+            return other != video and (variant or markers <= editions[other][2])
+
+        if video in known and any(ambiguous(p) for p in verified[folder, known[video]]):
             return True
-        number, fields, _ = editions[video]
         for other in raw.get((folder, number), ()):
-            if other == video or (video in known and other in known):
+            if (video in known and other in known) or not ambiguous(other):
                 continue
             if all(a is None or b is None or a == b for a, b in zip(fields, editions[other][1])):
                 return True
@@ -139,13 +172,18 @@ def subtitle_sources(rows, *, excluded=(), decisions=None):
         folder = subtitle_folder(path)
         ext = path.suffix.lower()
         names = list(_names(path.stem, ext))
-        suffix = next((tag for _, tag in names if tag), "")
         candidates = [
-            (video, variant)
-            for name, _ in names
+            (video, variant, tag)
+            for name, tag in names
             for video, variant in matches.get((folder, name), ())
             if not variant or parent(src) == folder
         ]
+        if len(candidates) == 1:
+            video, variant, suffix = candidates[0]
+            media = decisions[video].media if decisions and video in decisions else None
+            suffix = _shared_suffix(names, suffix, media)
+        else:
+            suffix = next((tag for _, tag in names if tag), "")
         owner, pair = "", ""
         if any(str(d) in branches for d in path.parents):
             reason = "字幕子目录包含视频，无法确定归属"
@@ -154,8 +192,7 @@ def subtitle_sources(rows, *, excluded=(), decisions=None):
         elif len(candidates) != 1:
             reason = "字幕对应多个视频" if candidates else "未找到同主干视频"
         else:
-            video, variant = candidates[0]
-            if (editions[video][2] or variant) and contested(video):
+            if contested(video, variant):
                 reason = "同集多个版本，字幕缺少唯一版本标记"
             else:
                 owner = video
