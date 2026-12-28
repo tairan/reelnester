@@ -12,7 +12,7 @@ from .catalog import fingerprint
 from .signals import TYPES, VIDEO, in_review
 from .tree import digest, require, reserved_path
 
-_POLICY = "subtitle-timing-1"
+_POLICY = "subtitle-timing-2"
 _BLOCK = {
     "unbound",
     "unpaired",
@@ -85,16 +85,26 @@ def _timing(record, cues, video, tracks):
     return fallback
 
 
+def _copy_source(path):
+    """Archived names can contain tags inherited from a previous video name."""
+    return path.casefold().startswith("_incoming/") or in_review(path)
+
+
 def _measure(root, path, row, source, video, tracks, *, native):
     """The second return value is ephemeral, never stored in plans, HTML or SQLite."""
     tags = companions.subtitle_tags(path, source["suffix"])
+    labels = companions.languages(tags)
+    if len(labels) == 1:
+        # Preserve multi-language ambiguity. Never promote a shared video
+        # label to evidence for a single-language timing adjustment.
+        labels = companions.languages(companions.subtitle_tags(path, source["language_suffix"]))
     roles = set(re.split(r"[ ._&+-]", tags.casefold()))
     ext = PurePosixPath(path).suffix.casefold()
     record = dict(
         source,
         fingerprint=fingerprint(row),
         tags=tags,
-        languages=sorted(companions.languages(tags)),
+        languages=sorted(labels),
         forced="forced" in roles,
         sdh=bool({"sdh", "cc"} & roles),
         default="default" in roles,
@@ -124,6 +134,9 @@ def _measure(root, path, row, source, video, tracks, *, native):
     )
     record.update(_timing(record, cues, video, tracks))
     if ext == ".srt" and record["status"] == "fixed_offset":
+        if not (_copy_source(path) and _copy_source(record["owner"])):
+            record["reason"] += "，已归档，仅供复核，不提供校正副本"
+            return record, None
         try:
             corrected = subtitle_text.render_srt(cues, record["offset_ms"], video["duration_ms"])
         except ValueError:
@@ -143,7 +156,7 @@ def collect(index, root: Path, *, native, decisions):
         return (
             p not in excluded
             and not reserved_path(p)
-            and (p.partition("/")[0] in TYPES or p.casefold().startswith("_incoming/") or in_review(p))
+            and (p.partition("/")[0] in TYPES or _copy_source(p))
         )
 
     sources = companions.subtitle_sources(rows, excluded=excluded, decisions=decisions)
@@ -195,13 +208,17 @@ def project(observations, target):
     def mapped(path):
         return target(path) if path else ""
 
+    external = {}
+    for path, value in observations["external"].items():
+        dst = target(path)
+        record = dict(value, owner=mapped(value["owner"]), pair=mapped(value["pair"]))
+        if not (_copy_source(dst) and _copy_source(record["owner"])):
+            record.pop("copy_sha256", None)
+        external[dst] = record
     return dict(
         observations,
         videos={target(p): v for p, v in observations["videos"].items()},
-        external={
-            target(p): dict(v, owner=mapped(v["owner"]), pair=mapped(v["pair"]))
-            for p, v in observations["external"].items()
-        },
+        external=external,
     )
 
 
@@ -209,6 +226,7 @@ def can_export(record, entries):
     owner = entries.get(record["owner"], {})
     return bool(
         record.get("copy_sha256")
+        and _copy_source(record["owner"])
         and record["status"] == "fixed_offset"
         and owner.get("media", {}).get("id")
         and owner["status"] in {"keep", "move", "duplicate"}
@@ -228,7 +246,10 @@ def export_copy(settings, plan_id, path):
         index = inventory.load(db, plan["scan_id"])
     captions = plan.get("subtitles", {})
     record = captions.get("external", {}).get(path)
-    require(record and can_export(record, plan["entries"]), "no verified subtitle offset for this path")
+    require(
+        record and _copy_source(path) and can_export(record, plan["entries"]),
+        "no verified subtitle offset for this path",
+    )
     owner = record["owner"]
     rows = index["rows"]
     root = settings.probe_root or Path(settings.source.root)
@@ -239,7 +260,7 @@ def export_copy(settings, plan_id, path):
         dict(info, fingerprint=fingerprint(rows[owner])) == captions["videos"][owner],
         "video track evidence changed",
     )
-    source = {key: record[key] for key in ("owner", "suffix", "pair", "reason")}
+    source = {key: record[key] for key in ("owner", "suffix", "language_suffix", "pair", "reason")}
     current, corrected = _measure(root, path, rows[path], source, info, tracks, native=native)
     require(corrected and dict(current, block=True) == record, "subtitle evidence changed")
     folder = state / "subtitle-copies" / plan_id

@@ -86,10 +86,10 @@ def _episode_stem(stem, media):
 
 
 def _shared_suffix(names, explicit, media):
-    """Retain shared labels, including roles extended only on the subtitle."""
+    """Return the name to preserve and the independently evidenced language suffix."""
     longest = next((tag for _, tag in names if tag), "")
     if longest == explicit:
-        return explicit
+        return explicit, explicit
     if media:
         stem = names[0][0]
         marker = SE.search(stem) or EO.search(stem)
@@ -101,13 +101,15 @@ def _shared_suffix(names, explicit, media):
             titles = work_titles({"name": "", **media})
         for base, suffix in names:
             if len(suffix) >= len(explicit) and title_key(base[start:]) in titles:
-                return suffix
-    # Without an actual title boundary, a single word shared with the
-    # video (It, Us, en) is not independent evidence of subtitle language.
+                return suffix, suffix
+    # An owner can supply a script or role for the file name without
+    # independently establishing the language of the external dialogue.
     common = longest[: len(longest) - len(explicit)]
-    if re.fullmatch(r"\.[a-zA-Z]+", common) and len(languages(common)) == 1:
-        return explicit
-    return longest
+    labels = set(re.split(r"[ ._&+-]", common.casefold()))
+    keep = labels & {"hans", "hant", "sdh", "cc", "forced", "default"}
+    if common.isascii() and not keep and len(languages(common)) == 1:
+        return explicit, explicit
+    return longest, explicit
 
 
 def subtitle_sources(rows, *, excluded=(), decisions=None):
@@ -180,9 +182,10 @@ def subtitle_sources(rows, *, excluded=(), decisions=None):
         if len(candidates) == 1:
             video, variant, suffix = candidates[0]
             media = decisions[video].media if decisions and video in decisions else None
-            suffix = _shared_suffix(names, suffix, media)
+            suffix, language_suffix = _shared_suffix(names, suffix, media)
         else:
             suffix = next((tag for _, tag in names if tag), "")
+            language_suffix = ""
         owner, pair = "", ""
         if any(str(d) in branches for d in path.parents):
             reason = "字幕子目录包含视频，无法确定归属"
@@ -208,7 +211,9 @@ def subtitle_sources(rows, *, excluded=(), decisions=None):
                     pair = other
             if not pair:
                 reason = "IDX/SUB 缺少唯一且完整的同名配对文件"
-        sources[src] = dict(owner=owner, suffix=suffix, pair=pair, reason=reason)
+        sources[src] = dict(
+            owner=owner, suffix=suffix, language_suffix=language_suffix, pair=pair, reason=reason
+        )
     return sources
 
 

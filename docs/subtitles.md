@@ -3,7 +3,7 @@
 同一集有多种发行版时，先核对视频原名、版本和所在目录。时间轴检查只能否决已有候选，不能替无主字幕挑一份视频。
 
 - 同主干字幕可在视频旁，或在 `Sub`、`Subs`、`Subtitles` 下按已知语言和角色分层。例如 `Subs/English/SDH/Aurora.S01E02.srt` 会保留层次。可识别 `.zh-Hans.en.forced`、`.eng.sdh`、`.ja.cc` 等组合，保留原始写法。目录和文件语言冲突、同名双容器、同集多版缺少唯一版本标记时送审。
-- 视频和字幕共有的孤立拉丁语种词可能是片名或集名。例如 `S01E01.en.mkv` 和 `S01E01.en.forced.srt` 只能确定新增的 `.forced`，不能据此认定英语。若文件名中实际出现已核实的集名 `Crossing`，则 `S01E01.Crossing.eng.mkv` 与 `S01E01.Crossing.eng.forced.srt` 可以保留 `.eng.forced`。明确的复合标记（包括 `chseng`、`chteng`、`chsengyy`）和字幕目录语言仍会保留。
+- 用于校正的语言只能来自字幕独有后缀、明确语言目录或文件名中已核实的完整标题之后。视频和字幕共有的语言词或地区代码（如 `en-US`、`pt-BR`）不能独立证明字幕语言。例如 `S01E01.en.mkv` 和 `S01E01.en.forced.srt` 只能确定新增的 `.forced`，不能据此认定英语。若文件名中实际出现已核实的集名 `Crossing`，则 `S01E01.Crossing.eng.mkv` 与 `S01E01.Crossing.eng.forced.srt` 可以保留 `.eng.forced`。明确的简繁、双语和角色组合（如 `zh-Hant`、`chseng`、`chteng`、`chsengyy`、`eng.forced`）仍保留拼写。共享的这些标记本身也不能用来校正。
 - VobSub 的 IDX 和 SUB 必须同目录、同主干、各一份。任一端冲突时都留在原位。单独的文本 SUB 也需人工确认。原盘沿用整组规划，不提取分片字幕。
 - 已明确归属的字幕只随自己的版本移动。启用选版时，如果配套字幕无法安全跟随，相关选版可整体撤回复核。
 
@@ -31,7 +31,7 @@ mise run verify -- --config ./library.toml --live
 
 ## 另存与回退
 
-仅对已确认视频的固定偏移 SRT 提供副本，在执行归档前操作。用预览输出中的完整计划标识与原始相对路径替换下例中的参数。
+仅对已确认视频的固定偏移 SRT 提供副本，在执行归档前操作。视频和字幕的原路径都必须位于 `_Incoming` 或 `_Review/NeedsIdentification`（含编号目录）。归档后的文件名可能继承视频标签，与原本独立的字幕后缀无法区分。因此归档目录中的偏移一律只供复核，即使原始字幕确实匹配，也不生成校正副本。用预览输出中的完整计划标识与原始相对路径替换下例中的参数。
 
 ```sh
 mise run subtitle-copy -- --config ./library.toml --plan-id "$PLAN_ID" --path '_Incoming/Aurora.S01E02.en.srt'

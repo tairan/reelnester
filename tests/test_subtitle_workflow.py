@@ -228,9 +228,21 @@ class Workflow(unittest.TestCase):
         for p in (ORIGINAL, DRIFT, LATE, MISTAGGED, CUT):
             (self.root / p).unlink()
         old_video, old_side = VIDEO, FIXED
-        for shared, label in ((".en", ".forced"), (".Crossing.eng", ".eng.forced")):
+        for shared, tail, label, expected in (
+            (".en", ".forced", ".forced", []),
+            (".en-US", ".forced", ".forced", []),
+            (".pt-BR", ".forced", ".forced", []),
+            (".en_US", ".forced", ".forced", []),
+            (".zh-Hant", ".forced", ".zh-Hant.forced", []),
+            (".eng.forced", "", ".eng.forced", []),
+            (".eng.forced", ".sdh", ".eng.forced.sdh", []),
+            (".zh-Hans.en", ".forced", ".zh-Hans.en.forced", ["en", "zh"]),
+            (".en-US", ".en.forced", ".en.forced", ["en"]),
+            (".Crossing.eng", ".forced", ".eng.forced", ["en"]),
+            (".Crossing.en-US", ".forced", ".en-US.forced", ["en"]),
+        ):
             video = STEM + shared + ".mkv"
-            side = STEM + shared + ".forced.srt"
+            side = STEM + shared + tail + ".srt"
             (self.root / old_video).rename(self.root / video)
             (self.root / old_side).rename(self.root / side)
             old_video, old_side = video, side
@@ -240,13 +252,67 @@ class Workflow(unittest.TestCase):
                 record = plan["subtitles"]["external"][side]
                 self.assertTrue(record["forced"])
                 self.assertEqual(record["suffix"], label)
-                if label == ".forced":
-                    self.assertEqual((record["status"], record["languages"]), ("insufficient", []))
-                    self.assertTrue(plan["entries"][side]["target"].endswith("S01E01.forced.srt"))
+                self.assertEqual(record["languages"], expected)
+                if expected != ["en"]:
+                    self.assertEqual(record["status"], "insufficient")
+                    self.assertTrue(plan["entries"][side]["target"].endswith("S01E01" + label + ".srt"))
+                    self.assertNotIn("copy_sha256", record)
                     self.assertIn("no verified", self.copy(result["plan_id"], side, code=2))
                 else:
                     self.assertEqual((record["status"], record["languages"]), ("fixed_offset", ["en"]))
                     self.assertEqual(self.copy(result["plan_id"], side)["offset_ms"], 2000)
+
+        directory = self.root / "_Incoming/Subs/English"
+        directory.mkdir(exist_ok=True)
+        video = STEM + ".en-US.mkv"
+        side = "_Incoming/Subs/English/Night.Ferry.S01E01.en-US.forced.srt"
+        (self.root / old_video).rename(self.root / video)
+        (self.root / old_side).rename(self.root / side)
+        result = self.run_command("all", "--probe")
+        self.assertEqual(self.copy(result["plan_id"], side)["offset_ms"], 2000)
+
+    def test_archiving_does_not_promote_shared_video_language_to_copy_evidence(self):
+        season = self.state / "cache" / cache_name(("season", 901, 1))
+        seed = read(season)
+        seed["value"][0]["runtime"] = 2
+        write(season, seed)
+        render(self.root, VIDEO, "160x90", forced=True)
+        for p in (ORIGINAL, DRIFT, LATE, MISTAGGED, CUT):
+            (self.root / p).unlink()
+        video, sub = STEM + ".eng.forced.mkv", STEM + ".eng.forced.srt"
+        (self.root / VIDEO).rename(self.root / video)
+        (self.root / FIXED).rename(self.root / sub)
+        before = self.snapshot()
+        preview = self.run_command("all", "--probe")
+        initial = read(self.state / "plan.json")
+        self.assertEqual(initial["subtitles"]["external"][sub]["status"], "insufficient")
+        self.assertIn("no verified", self.copy(preview["plan_id"], sub, code=2))
+        proof = self.run_command("preflight")
+        applied = self.run_command("apply", "--fingerprint", proof["fingerprint"])
+        path = initial["entries"][sub]["target"]
+        self.assertTrue(path.endswith(".eng.forced.srt"))
+        for args in ((), ("--baseline-scan", applied["baseline_scan"])):
+            with self.subTest(args=args):
+                repeated = self.run_command("all", *args)
+                plan = read(self.state / "plan.json")
+                self.assertIn("no verified", self.copy(repeated["plan_id"], path, code=2))
+                record = plan["subtitles"]["external"][path]
+                self.assertEqual(record["status"], "fixed_offset")
+                self.assertNotIn("copy_sha256", record)
+                html = (self.state / "review.html").read_text()
+                self.assertIn("已归档，仅供复核", html)
+                self.assertNotIn("subtitle-copy", html)
+                self.assertEqual(repeated["stats"]["proposed_moves"], 0)
+        self.assertTrue(self.run_command("rollback", "--run-id", applied["run_id"])["ok"])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_numbered_review_directory_supports_a_verified_correction(self):
+        area = "_Review/NeedsIdentification-2"
+        (self.root / area).parent.mkdir()
+        (self.root / "_Incoming").rename(self.root / area)
+        result = self.run_command("all")
+        path = FIXED.replace("_Incoming", area)
+        self.assertEqual(self.copy(result["plan_id"], path)["offset_ms"], 2000)
 
     def test_archive_increment_does_not_bind_common_episode_titles(self):
         stem = "TV Shows/Night Ferry (2019)/Season 01/Night Ferry (2019) - S01E01 - Crossing"
