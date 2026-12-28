@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from . import execution
-from .config import configure
+from .config import configure, index_settings
 from .demo import prepare
 from .pipeline import run
 
@@ -129,7 +129,8 @@ def main(argv=None):
         elif command == "index":
             from . import index
 
-            result = index.command(configure(args.pop("config")), **args)
+            settings = index_settings(args.pop("config"), changes=args["changes"])
+            result = index.command(settings, **args)
         elif command == "metadata":
             from . import metadata
 

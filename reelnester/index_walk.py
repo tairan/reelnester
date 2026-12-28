@@ -1,7 +1,9 @@
 """Stream a local inventory, keeping only the active directory chain open."""
 
 import os
+import re
 import stat
+import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -28,6 +30,29 @@ def stamp(root: Path) -> tuple[int, int]:
     info = root.lstat()
     require(stat.S_ISDIR(info.st_mode) and root.resolve(strict=True) == root, "invalid index root")
     return info.st_dev, info.st_ino
+
+
+def check_mounts(root: Path) -> None:
+    """Linux bind mounts may have the same st_dev as the containing directory."""
+    if sys.platform != "linux":
+        return
+    prefix = os.fsencode(root).rstrip(b"/") + b"/"
+    error = "index requires a readable Linux mount table"
+    try:
+        with open("/proc/self/mountinfo", "rb") as mounts:
+            seen = False
+            for line in mounts:
+                fields = line.split(b" ")
+                require(
+                    len(fields) >= 10 and fields[4].startswith(b"/") and b"-" in fields[6:-3],
+                    error,
+                )
+                point = re.sub(rb"\\(040|011|012|134)", lambda m: bytes([int(m[1], 8)]), fields[4])
+                require(point == b"/" or not point.startswith(prefix), "nested mount in index")
+                seen = True
+            require(seen, error)
+    except OSError:
+        raise ValueError(error) from None
 
 
 @contextmanager

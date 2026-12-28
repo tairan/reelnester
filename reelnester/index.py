@@ -2,13 +2,14 @@
 
 import hashlib
 import json
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 from . import index_walk, inventory
 from .signals import VIDEO
-from .tree import digest, require, reserved_path
+from .tree import digest, path_key, require, reserved_path
 
 _APP = int.from_bytes(b"RNI1", "big")
 _VIDEO = tuple(sorted(VIDEO | {".vob"}))  # Include the DVD payloads handled as disc groups.
@@ -18,10 +19,22 @@ _INSERT = "INSERT INTO {} VALUES(?,?,?,?,?,?,?,?,?,?)"
 
 
 def _open(settings, *, existing):
-    settings.check()
     require(not settings.host, "index needs a local directory or mounted volume")
-    root = Path(settings.source.root)
+    require(settings.root, "media root is required for indexing")
+    # Save the spelling from the config. A disconnected mount can make even
+    # resolving a path or checking an optional alias file fail or block.
+    declared = Path(settings.root).expanduser().absolute()
     folder = settings.state / "index"
+    if existing:
+        library = Path(path_key(os.path.abspath(declared)))
+        state = Path(path_key(os.path.abspath(settings.state)))
+        require(
+            not state.is_relative_to(library) and not library.is_relative_to(state / "index"),
+            "keep index outside media root",
+        )
+        require(not folder.is_symlink(), "unsafe index directory")
+    else:
+        settings.check()
     path = folder / "library.sqlite"
     for suffix in ("", "-journal", "-wal", "-shm"):
         name = path.with_name(path.name + suffix)
@@ -34,7 +47,7 @@ def _open(settings, *, existing):
         require(path.is_file(), "no reconciled index")
     else:
         folder.mkdir(parents=True, mode=0o700, exist_ok=True)
-    return root, sqlite3.connect(path, timeout=20)
+    return declared, sqlite3.connect(path, timeout=20)
 
 
 def _initialize(db, *, existing):
@@ -151,12 +164,13 @@ def _replace(db):
     return _ZERO | counts
 
 
-def _reconcile(db, root, prior, *, rebuild, confirm_empty):
+def _reconcile(db, root, prior, *, declared, rebuild, confirm_empty):
     origin = index_walk.stamp(root)
     source = digest(["", str(root), *origin])
     require(
         not prior or prior["source"] == source, "index source changed, check mount and root identity"
     )
+    index_walk.check_mounts(root)
     nodes, files, media, cache = _visit(db, root, origin, prior, rebuild)
     vanished = prior and any(
         prior[k] and not n for k, n in (("nodes", nodes), ("files", files), ("media", media))
@@ -186,13 +200,20 @@ def _reconcile(db, root, prior, *, rebuild, confirm_empty):
     changed = any(changes.values())
     batch = (prior["batch"] if prior else 0) + int(changed)
     batch_tree = tree_id if changed or not prior else prior["batch_tree"]
-    if not prior or prior["tree_id"] != tree_id or prior["parser"] != _CACHE_VERSION or changed:
+    if (
+        not prior
+        or prior["root"] != str(declared)
+        or prior["tree_id"] != tree_id
+        or prior["parser"] != _CACHE_VERSION
+        or changed
+    ):
         db.execute("DELETE FROM head")
         db.execute(
             "INSERT INTO head VALUES(?,?,?,?,?,?,?,?,?)",
-            (str(root), source, tree_id, batch, batch_tree, nodes, files, media, _CACHE_VERSION),
+            (str(declared), source, tree_id, batch, batch_tree, nodes, files, media, _CACHE_VERSION),
         )
     require(index_walk.stamp(root) == origin, "index mount changed before commit")
+    index_walk.check_mounts(root)
     result = dict(
         ok=True,
         source=source,
@@ -242,12 +263,19 @@ def command(
     )
     require(changes or all(v is None for v in (batch, after, limit)), "paging needs --changes")
     try:
-        root, conn = _open(settings, existing=changes)
+        declared, conn = _open(settings, existing=changes)
         with closing(conn) as db, db:
             prior = _initialize(db, existing=changes)
             if changes:
-                return _page(db, root, prior, batch=batch, after=after, limit=limit)
-            return _reconcile(db, root, prior, rebuild=rebuild, confirm_empty=confirm_empty)
+                return _page(db, declared, prior, batch=batch, after=after, limit=limit)
+            return _reconcile(
+                db,
+                Path(settings.source.root),
+                prior,
+                declared=declared,
+                rebuild=rebuild,
+                confirm_empty=confirm_empty,
+            )
     except OSError:
         raise ValueError(
             "index unavailable or changed, check the mount, permissions and state directory"

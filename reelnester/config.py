@@ -118,12 +118,12 @@ _PATHS = {
 }
 
 
-def _values(raw, base):
+def _values(raw, base, *, index_only=False):
     values = {}
     allowed = {f.name for f in fields(Settings)}
     require(not raw.keys() - allowed, "unknown configuration key")
     for key, item in raw.items():
-        if item is None:
+        if item is None or (index_only and key not in {"state", "root", "host"}):
             continue
         if key in ("web", "probe", "best_version", "compare_content", "check_subtitles"):
             require(type(item) is bool, f"{key} must be a boolean")
@@ -135,16 +135,28 @@ def _values(raw, base):
     return values
 
 
-def configure(path=None, **flags):
+def _read_config(path, *, index_only=False):
     settings = {}
     if path:
         path = Path(path).expanduser().resolve()
         with path.open("rb") as f:
-            settings = _values(tomllib.load(f), path.parent)
+            settings = _values(tomllib.load(f), path.parent, index_only=index_only)
         if not settings.get("host"):
             for key in ("root", "journal"):
                 if settings.get(key):
                     settings[key] = str(path.parent / Path(settings[key]).expanduser())
+    return settings
+
+
+def index_settings(path, *, changes):
+    """Leave unused inputs untouched for offline paging. The index command validates its mode."""
+    settings = _read_config(path, index_only=changes)
+    require("state" in settings, "set state in the configuration")
+    return Settings(**settings)
+
+
+def configure(path=None, **flags):
+    settings = _read_config(path)
     settings.update(_values(flags, Path.cwd()))
     require("state" in settings, "specify --state or set state in the configuration")
     return Settings(**settings).check()

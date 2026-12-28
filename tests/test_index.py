@@ -1,18 +1,20 @@
 """Reconciliation is atomic, independent of events and separate from media execution."""
 
+import errno
+import io
 import json
 import os
 import sqlite3
 import subprocess
 import sys
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from reelnester import index, index_walk, inventory
+from reelnester import cli, index, index_walk, inventory
 from reelnester.config import Settings
 
 
@@ -175,6 +177,66 @@ class IndexTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "batch replaced"):
             self.run_index(changes=True, batch=first["batch"], after=2)
 
+    def test_offline_cli_pages_do_not_stat_media_or_unused_inputs(self):
+        for i in range(3):
+            (self.media / f"movie{i}.mkv").touch()
+        self.run_index()
+        extras = ["aliases", "corrections", "orders", "probe_root", "sops_file", "legacy_cache"]
+        with self.config.open("a") as stream:
+            for name in extras:
+                print(f'{name} = "absent/{name}"', file=stream)
+
+        def block(original):
+            def guarded(path, *args, **kwargs):
+                if isinstance(path, (str, Path)) and (
+                    Path(path).is_relative_to(self.media)
+                    or Path(path).is_relative_to(self.base / "absent")
+                ):
+                    calls.append(path)
+                    raise OSError(number, "unavailable", str(path))
+                return original(path, *args, **kwargs)
+
+            return guarded
+
+        for number in (errno.EIO, errno.ESTALE, errno.ENOTCONN, errno.EACCES):
+            calls = []
+            with (
+                self.subTest(number=number),
+                patch("os.stat", block(os.stat)),
+                patch("os.lstat", block(os.lstat)),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                rc = cli.main(
+                    [
+                        "index",
+                        "--config",
+                        str(self.config),
+                        "--changes",
+                        "--limit",
+                        "1",
+                        "--batch",
+                        "1",
+                        "--after",
+                        "1",
+                    ]
+                )
+                self.assertEqual(rc, 0)
+                self.assertEqual(calls, [])
+                self.assertEqual(err.getvalue(), "")
+                self.assertEqual(json.loads(out.getvalue())["items"][0]["seq"], 2)
+
+    def test_offline_page_keeps_root_binding_and_index_directory_protection(self):
+        (self.media / "movie.mkv").touch()
+        self.run_index()
+        with self.assertRaisesRegex(ValueError, "no index for this source"):
+            index.command(replace(self.settings, root=str(self.base / "wrong")), changes=True)
+        folder = self.path.parent
+        original = folder.rename(self.base / "saved")
+        folder.symlink_to(original)
+        with self.assertRaises(ValueError):
+            self.run_index(changes=True)
+
     def test_unavailable_or_replaced_mount_never_commits_even_on_rebuild(self):
         (self.media / "a.mkv").touch()
         first = self.run_index()
@@ -257,6 +319,61 @@ class IndexTests(unittest.TestCase):
                 self.run_index()
             self.assertNotIn("sensitive filename", str(exc.exception))
         self.assertEqual(self.run_index(changes=True), previous)
+
+    def test_linux_bind_mount_before_scan_or_commit_preserves_previous_batch(self):
+        root = self.media / "a b\\040\t\n"
+        root.mkdir()
+        self.settings = replace(self.settings, root=str(root))
+        (root / "old.mkv").touch()
+        self.run_index()
+        previous = self.run_index(changes=True)
+        (root / "new.mkv").touch()
+        escaped = os.fsencode(self.media) + rb"/a\040b\134040\011\012"
+
+        def mount(suffix):
+            return b"7 1 0:38 / " + escaped + suffix + b" rw - ext4 /dev/test rw\n"
+
+        clean = mount(b"") + mount(b"2/other")
+        with patch.object(sys, "platform", "linux"):
+            for suffix in (b"/child", b"/new.mkv"):
+                with (
+                    self.subTest(suffix=suffix),
+                    patch.object(
+                        index_walk, "open", create=True, return_value=io.BytesIO(mount(suffix))
+                    ),
+                    patch.object(index, "_visit", side_effect=AssertionError),
+                ):
+                    with self.assertRaisesRegex(ValueError, "nested mount"):
+                        self.run_index(rebuild=True)
+            with patch.object(
+                index_walk,
+                "open",
+                create=True,
+                side_effect=[io.BytesIO(clean), io.BytesIO(clean + mount(b"/late"))],
+            ):
+                with self.assertRaisesRegex(ValueError, "nested mount"):
+                    self.run_index()
+                self.assertEqual(self.run_index(changes=True), previous)
+            with patch.object(
+                index_walk, "open", create=True, side_effect=[io.BytesIO(clean), io.BytesIO(clean)]
+            ):
+                self.assertEqual(self.run_index()["changes"]["new"], 1)
+
+    def test_linux_mount_table_must_be_available_for_refresh_only(self):
+        film = self.media / "old.mkv"
+        film.touch()
+        first = self.run_index()
+        previous = self.run_index(changes=True)
+        film.unlink()
+        with patch.object(sys, "platform", "linux"):
+            for value in (io.BytesIO(), io.BytesIO(b"incomplete\n"), PermissionError()):
+                with (
+                    self.subTest(value=value),
+                    patch.object(index_walk, "open", create=True, side_effect=[value]),
+                ):
+                    with self.assertRaisesRegex(ValueError, "mount table"):
+                        self.run_index(confirm_empty=first["tree_id"])
+                    self.assertEqual(self.run_index(changes=True), previous)
 
     def test_root_swapped_after_walk_blocks_existing_and_new_edits(self):
         film = self.media / "video.mkv"
