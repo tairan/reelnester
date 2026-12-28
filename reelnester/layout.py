@@ -286,8 +286,8 @@ def incomplete_members(rows):
     return held
 
 
-def groups(rows, decisions, catalog, *, best):
-    """Share the exact same group boundary between measurement and planning."""
+def groups(rows, decisions, catalog, *, best, compare_cuts=False):
+    """Keep editions separate for selection. Only advisory comparison may span cuts."""
     incomplete = incomplete_members(rows) if best else set()
     if incomplete:
         decisions = {p: d for p, d in decisions.items() if p not in incomplete}
@@ -297,7 +297,7 @@ def groups(rows, decisions, catalog, *, best):
     pending = defaultdict(list)
     for p, d in sorted(decisions.items()):
         if d.media and p not in discs:
-            pending[_slot(d.media), edition(p, d.media) if best else ""].append(p)
+            pending[_slot(d.media), edition(p, d.media) if best and not compare_cuts else ""].append(p)
     for (slot, cut), paths in pending.items():
         key, season, number = slot
         root = roots.get(key)
@@ -316,7 +316,7 @@ def groups(rows, decisions, catalog, *, best):
                 ):
                     blocked = True
                     continue
-                if archived_edition(p) != cut:
+                if not compare_cuts and archived_edition(p) != cut:
                     continue
             previous.append(p)
         yield Group(root, slot, cut, tuple(paths), tuple(sorted(previous)), blocked)

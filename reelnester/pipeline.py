@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import alignment, inventory, layout, probe, repository
+from . import alignment, content, inventory, layout, probe, repository
 from .catalog import Catalog, check_references, existing, fingerprint, work_key
 from .config import Settings
 from .io import read, write, write_text
@@ -101,6 +101,19 @@ def collect(index, settings: Settings, online=False, *, prior=None, inherited=No
     bundle = _bundle(index, streams, catalog, aliases, corrections, store, settings.web)
     if settings.best_version:
         bundle["quality"] = _measure_versions(index, bundle, catalog, settings, root)
+    if settings.compare_content:
+        source = settings.source
+        require(inventory.verify(index, source)["ok"], "source changed before content comparison")
+        root = settings.probe_root or Path(source.root)
+        signals = extract(rows, streams)
+        bundle["content"] = content.collect(
+            index,
+            signals,
+            resolve(signals, bundle["facts"]),
+            catalog,
+            root,
+            native=not source.host and str(root) == source.root,
+        )
     return bundle, dict(store.stats)
 
 
@@ -119,6 +132,7 @@ def calculate(index, bundle):
         catalog,
         evidence_id=digest(bundle),
         quality=quality,
+        content=content.evaluate(index, bundle["content"]) if "content" in bundle else None,
         review_hints=bundle.get("review_hints"),
         corrections=bundle["facts"]["corrections"],
     )
@@ -167,6 +181,8 @@ def _replay(index, bundle, settings):
         _offline(settings, bundle),
         bundle["web"],
     )
+    if "content" in bundle:
+        replay["content"] = bundle["content"]
     if "quality" in bundle:
         replay["quality"] = bundle["quality"]
     if "review_hints" in bundle:
@@ -238,6 +254,8 @@ def _projected(result, bundle, settings):
     hints = prior_targets(result.plan, after["rows"], bundle.get("review_hints", {}))
     if hints:
         projected["review_hints"] = hints
+    if "content" in bundle:
+        projected["content"] = content.project(bundle["content"], target)
     if "quality" in bundle:
         q = bundle["quality"]
         projected["quality"] = dict(
