@@ -5,6 +5,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
+from .naming import work_label
 from .signals import TYPES
 from .tree import digest, norm, require
 
@@ -103,10 +104,12 @@ def existing(rows, archive=None):
         if parts[0] != "Anime & Variety" and kind != TYPES[parts[0]]:
             continue
         name = nfo.get("title") or nfo.get("originaltitle")
-        label = re.fullmatch(r"(.+?)\s+\((\d{4})\)", parts[1])
+        title, tagged = work_label(parts[1])
+        label = re.fullmatch(r"(.+?)\s+\((\d{4})\)", title)
         if (
             not name
             or not label
+            or (tagged and tagged != str(nfo["tmdb"]))
             or title_key(label[1]) != title_key(name)
             or label[2] != str(nfo.get("year", ""))
             or paths.get(norm(folder)) != folder

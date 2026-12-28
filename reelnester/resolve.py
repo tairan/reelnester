@@ -9,6 +9,7 @@ from .episodes import Episodes, Fit, Missing
 from .orders import applies
 from .signals import Signal
 from .tree import digest
+from .versions import has_marker
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,17 @@ def _evaluate(sig, work, subject, episodes, ref):
         media = _metadata(work, episode)
     if not media:
         return None, why
+    # Preserve only the file-specific, corroborated spellings needed to distinguish
+    # title words from release labels. Never promote a local alias to a catalog alias.
+    if subject and any(has_marker(t) for t in sig.file_names):
+        names = work_titles(media)
+        extra = sorted(
+            name
+            for name in _supported_names(sig, work, subject)
+            if title_key(name) not in names and has_marker(name)
+        )
+        if extra:
+            media["source_titles"] = extra
     return (media, tuple(proof)), ""
 
 

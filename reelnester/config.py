@@ -6,6 +6,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 
 from .inventory import Source
+from .naming import check_naming
 from .tree import norm, require
 
 _OUTPUTS = (
@@ -57,6 +58,7 @@ class Settings:
     compare_content: bool = False
     orders: Path | None = None
     check_subtitles: bool = False
+    naming: str = ""
 
     @property
     def source(self):
@@ -64,6 +66,7 @@ class Settings:
         return Source(self.root, self.host, self.journal)
 
     def check(self):
+        check_naming(self.naming)
         # Check before connecting: sqlite opens the database for writing immediately.
         outputs = [self.state / name for name in _OUTPUTS]
         require(not any(p.is_symlink() for p in outputs), "state output is a symbolic link")
@@ -128,6 +131,8 @@ def _values(raw, base, *, index_only=False):
             continue
         if key in ("web", "probe", "best_version", "compare_content", "check_subtitles"):
             require(type(item) is bool, f"{key} must be a boolean")
+        elif key == "naming":
+            check_naming(item)
         else:
             require(isinstance(item, str) and item.strip(), f"{key} requires a nonempty string")
             if key in _PATHS:

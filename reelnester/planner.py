@@ -6,7 +6,8 @@ from pathlib import PurePosixPath as Path
 from . import disc_layout
 from .companions import _PAIR, complete_pairs, release_folder, resolve_companions, subtitle_sources
 from .discs import discover
-from .layout import component, incomplete_members, videos
+from .layout import component, incomplete_members, preserves_edition, videos
+from .naming import check_naming
 from .projection import validate
 from .quality import DUPLICATES
 from .review import checklist
@@ -137,7 +138,7 @@ def _attachments(rows, entries, proposals, excluded, sources, blocked):
     return complete_pairs(safe, sources), owners
 
 
-def _assemble(rows, signals, decisions, catalog, quality, discs, subtitles):
+def _assemble(rows, signals, decisions, catalog, quality, discs, subtitles, naming):
     excluded = discs | incomplete_members(rows, subtitles_only=quality is None and subtitles is None)
     sources = subtitle_sources(rows, excluded=discs, decisions=decisions)
     blocks = _subtitle_blocks(sources, subtitles)
@@ -147,12 +148,22 @@ def _assemble(rows, signals, decisions, catalog, quality, discs, subtitles):
         {p: d for p, d in decisions.items() if p not in excluded},
         catalog,
         quality=quality,
+        naming=naming,
     )
     bad = _conflicts(rows, proposals)
+    if naming:
+        invalid = {
+            p
+            for p, item in proposals.items()
+            if item["status"] == "move" and not preserves_edition(p, item, naming)
+        }
+        invalid.update(_withdraw(selections, invalid))
+        held.update(dict.fromkeys(invalid & decisions.keys(), "命名模板无法完整保留版本或剪辑"))
+        bad.update(invalid)
     bad.update(_withdraw(selections, bad))
     for p in bad:
         if p in decisions:
-            held[p] = "文件目标或上级路径冲突"
+            held.setdefault(p, "文件目标或上级路径冲突")
         del proposals[p]
     entries = {}
     for p, row in sorted(rows.items()):
@@ -239,11 +250,13 @@ def plan_library(
     works=None,
     orders=(),
     subtitles=None,
+    naming="",
 ):
+    check_naming(naming)
     rows = index["rows"]
     groups = discover(rows)
     discs = {p for group in groups for p in group.members.keys() | group.guarded}
-    entries, selections = _assemble(rows, signals, decisions, catalog, quality, discs, subtitles)
+    entries, selections = _assemble(rows, signals, decisions, catalog, quality, discs, subtitles, naming)
     # A held release must not lose its folder-bound numbering on the next scan.
     if orders:
         folders = {o["folder"] for o in orders}
@@ -285,6 +298,8 @@ def plan_library(
         create_dirs=sorted(new_dirs, key=lambda p: (p.count("/"), p)),
         empty_dirs=_empty_dirs(rows, entries, groups),
     )
+    if naming:
+        plan["naming"] = naming
     if disc_dirs:
         plan["disc_dirs"] = disc_dirs
     if quality is not None:

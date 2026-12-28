@@ -3,5 +3,7 @@
 target = "./library"
 stable_seconds = 60
 strategy = "auto"
+# Optional, only with strategy = "copy". Set to the library's dedicated read group.
+# copy_read_gid = 1500
 seeding = true
 enabled = false

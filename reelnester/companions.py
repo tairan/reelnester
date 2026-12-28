@@ -29,6 +29,7 @@ from .subtitle_paths import conflicting_labels, subtitle_folder
 from .subtitle_paths import languages as languages
 from .subtitle_paths import subtitle_tags as subtitle_tags
 from .tree import parent, path_key, reserved_path
+from .versions import release_text, split_edits
 
 _SUBS = {".srt", ".ass", ".ssa", ".sub", ".idx", ".smi", ".vtt", ".sup"}
 _PAIR = {".idx", ".sub"}
@@ -85,6 +86,11 @@ def _episode_stem(stem, media):
     return episode, (title or None, year[0] if year else None, season), markers
 
 
+def _release_markers(text):
+    labels, remainder = split_edits(text)
+    return labels | {title_key(m[0]) for m in CUT.finditer(remainder)}
+
+
 def _shared_suffix(names, explicit, media):
     """Return the name to preserve and the independently evidenced language suffix."""
     longest = next((tag for _, tag in names if tag), "")
@@ -118,6 +124,7 @@ def subtitle_sources(rows, *, excluded=(), decisions=None):
     matches, pairs = defaultdict(list), defaultdict(list)
     branches, files, incomplete = set(), {}, set()
     editions, raw, known, verified = {}, defaultdict(list), {}, defaultdict(list)
+    release_markers = {}
     for src, row in sorted(rows.items()):
         if (
             row["kind"] != "file"
@@ -141,6 +148,12 @@ def subtitle_sources(rows, *, excluded=(), decisions=None):
             if media:
                 known[src] = media["kind"], media["id"], media["season"], media["episode"]
                 verified[folder, known[src]].append(src)
+                release = release_text(path.stem, media)
+                if release != path.stem:
+                    release_markers[src] = _release_markers(release)
+                elif media["kind"] == "movie" and (year := YEAR_RE.search(path.stem)):
+                    if year[0] == media.get("year"):
+                        release_markers[src] = _release_markers(path.stem[year.end() :])
         elif ext in _SUBS:
             files[src] = path
             if ext in _PAIR:
@@ -157,7 +170,15 @@ def subtitle_sources(rows, *, excluded=(), decisions=None):
         number, fields, markers = editions[video]
 
         def ambiguous(other):
-            return other != video and (variant or markers <= editions[other][2])
+            if other == video:
+                return False
+            # Only count markers outside verified titles on both sides.
+            if not variant and video in release_markers:
+                alternate = release_markers.get(other)
+                if alternate is None:
+                    alternate = _release_markers(PurePosixPath(other).stem)
+                return release_markers[video] <= alternate
+            return variant or markers <= editions[other][2]
 
         if video in known and any(ambiguous(p) for p in verified[folder, known[video]]):
             return True

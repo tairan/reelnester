@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from .naming import WORK_ID
 from .orders import for_folder
 from .tree import parent, path_key, reserved_path
 
@@ -590,9 +591,9 @@ def _extract_one(path, multi, nfos, en, stream, disc=False, table=None, unique=F
     if kind == "tv" and (ep is None or special):
         flags.append("特别篇集序待核实" if special else "缺少集号")
     titles, f = _titles(stem, cut, label, groups, disc, special)
-    years = set(YEAR_RE.findall(DIMENSIONS.sub(" ", label))) - set(titles)
+    years = set(YEAR_RE.findall(DIMENSIONS.sub(" ", WORK_ID.sub("", label)))) - set(titles)
     if kind == "movie" or season in (1, None):
-        fileyears = YEAR_RE.findall(DIMENSIONS.sub(" ", stem))
+        fileyears = YEAR_RE.findall(DIMENSIONS.sub(" ", WORK_ID.sub("", stem)))
         if fileyears and fileyears[-1] not in titles:
             years.add(fileyears[-1])
     if nfo.get("year"):

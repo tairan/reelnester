@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 from . import disc_layout
 from .discs import discover
 from .layout import archived_edition, canonical_incumbent, edition
+from .naming import check_naming
 from .quality import DUPLICATES
 from .signals import AREA, TYPES, VIDEO, eligible, in_review
 from .tree import digest, parent, path_key, require, reserved_path
@@ -18,7 +19,7 @@ def _path(path, *, new=True):
         require(part not in ("", ".", "..") and (not new or length <= 255), "unsafe path")
 
 
-def _selections(rows, entries, selections):
+def _selections(rows, entries, selections, naming):
     """Only a corroborated, whole comparison can replace an archived member."""
     require(
         isinstance(selections, dict) and all(isinstance(e, dict) for e in entries.values()),
@@ -72,11 +73,12 @@ def _selections(rows, entries, selections):
                 rows[p]["kind"] == "file" and PurePosixPath(p).suffix.lower() in VIDEO,
                 "not a video version",
             )
-            cut = archived_edition(p) if p in incumbents else edition(p, m)
+            cut = archived_edition(p, naming) if p in incumbents else edition(p, m)
             require(cut == group["edition"], "different cut")
             if p in incumbents:
                 require(
-                    rows[p]["change"] == "unchanged" and canonical_incumbent(p, root, key[2], key[3]),
+                    rows[p]["change"] == "unchanged"
+                    and canonical_incumbent(p, root, key[2], key[3], naming=naming),
                     "invalid incumbent",
                 )
                 if p != winner:
@@ -233,7 +235,9 @@ def validate(index, plan):
         if row["kind"] == "dir":
             existing.add(src)
 
-    displaced = _selections(rows, entries, plan.get("selections", {}))
+    naming = plan.get("naming", "")
+    check_naming(naming)
+    displaced = _selections(rows, entries, plan.get("selections", {}), naming)
     required = set()
     for src, row in rows.items():
         require(not parent(src) or parent(src) in existing, "invalid source parent")

@@ -11,7 +11,7 @@ POLICY = "content-v1"
 LIMIT = 64
 
 
-def _candidates(rows, signals, decisions, catalog):
+def _candidates(rows, signals, decisions, catalog, *, naming=""):
     """Only compare pairs touching an incoming video. Never materialize a cross product."""
     excluded = disc_members(rows) | layout.incomplete_members(rows)
     active = set()
@@ -32,7 +32,7 @@ def _candidates(rows, signals, decisions, catalog):
             active.add(path)
             cuts[path] = layout.edition(path, decisions[path].media or {})
         elif row["change"] == "unchanged" and item.parts[0] in TYPES:
-            cuts[path] = layout.archived_edition(path)
+            cuts[path] = layout.archived_edition(path, naming)
         else:
             continue
         buckets["size"][row["size"]].add(path)
@@ -46,7 +46,7 @@ def _candidates(rows, signals, decisions, catalog):
         for title in signal.file_names:
             key = (path_key(title), signal.kind, signal.season, signal.episode)
             buckets["name"][key].add(path)
-    for group in layout.groups(rows, decisions, catalog, best=True, compare_cuts=True):
+    for group in layout.groups(rows, decisions, catalog, best=True, compare_cuts=True, naming=naming):
         # Merge cut labels only for comparison, never for choosing a primary.
         buckets["work"][group.slot].update(p for p in group.members if p in cuts)
     selected = {}
@@ -69,10 +69,10 @@ def _candidates(rows, signals, decisions, catalog):
     return list(selected.values()), False
 
 
-def collect(index, signals, decisions, catalog, root, *, native):
+def collect(index, signals, decisions, catalog, root, *, native, naming=""):
     """Acquire each digest once, then sample only pairs whose bytes differ."""
     rows = index["rows"]
-    pairs, limited = _candidates(rows, signals, decisions, catalog)
+    pairs, limited = _candidates(rows, signals, decisions, catalog, naming=naming)
     paths = [(p["left"], p["right"]) for p in pairs]
     files = filematch.measure(rows, paths, root, native=native)
 
