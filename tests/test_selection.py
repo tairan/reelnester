@@ -310,3 +310,48 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse(plan["selections"])
         self.assertEqual(set(review["items"]), {self.a, self.b})
         self.assertNotIn("duplicate", plan["stats"]["files_by_status"])
+
+    def test_blocked_companion_reverts_only_its_version_group(self):
+        c, d = (p.replace("E02", "E03") for p in (self.a, self.b))
+        untouched = d[:-4] + ".en.srt"
+        matches = {self.a: episode(), self.b: episode(), c: episode(n=3), d: episode(n=3)}
+        tech = {self.a: probe(3840), self.b: probe(1280), c: probe(), d: probe(1280)}
+        bound = [self.a[:-4] + ".zh.ass", self.b[:-4] + "-thumb.jpg", "_Incoming/A/poster.jpg"]
+        blocked = "_Review/Duplicates/" + self.root + "/Season 01/Subs"
+        sub = "_Incoming/B/Subs/Aurora.S01E02.en.srt"
+        for case, files, occupied, incumbent in (
+            ("parent", [sub], [blocked], probe()),
+            ("length", [self.b[:-4] + ".en" * 72 + ".srt"], [], probe()),
+            ("collision", [self.a[:-4] + suffix for suffix in (".en.srt", "-en.srt")], [], probe()),
+            ("directory alias", [sub, "_Incoming/A/subs/Aurora.S01E02.en.srt"], [], probe(3840)),
+        ):
+            with self.subTest(case=case):
+                tech[self.stable] = incumbent
+                pending = [self.a, self.b, *bound, *files]
+                ix = snapshot(*pending, c, d, untouched, existing=[self.stable, *occupied])
+                plan, review = build(ix, tech, matches=matches, catalog=self.catalog)
+                self.assertEqual(set(plan["selections"]), {c})
+                self.assertEqual(set(review["items"]), set(pending))
+                self.assertEqual(plan["entries"][self.stable]["target"], self.stable)
+                self.assertEqual(plan["entries"][untouched]["related"], d)
+                self.assertEqual(plan["entries"][untouched]["status"], "duplicate")
+                self.assertEqual(build(ix, tech, matches=matches, catalog=self.catalog)[0], plan)
+                after = project(ix, plan)
+                self.assertEqual(build(after, {}, catalog=self.catalog)[0]["stats"]["proposed_moves"], 0)
+
+    def test_companion_conflict_without_selection_does_not_hold_independent_versions(self):
+        subs = [self.a[:-4] + suffix for suffix in (".en.srt", "-en.srt")]
+        ix = snapshot(self.a, self.b, *subs)
+        signals = extract(ix["rows"], {self.a: probe(3840), self.b: probe()})
+        plan, review = plan_library(ix, signals, {p: episode() for p in signals}, self.catalog)
+        self.assertNotIn("selections", plan)
+        self.assertEqual(plan["stats"]["videos_by_status"], {"move": 2})
+        self.assertEqual(set(review["items"]), set(subs))
+
+    def test_ambiguous_subtitle_does_not_invalidate_a_confirmed_selection(self):
+        other = self.a[:-4] + ".mp4"
+        sub = self.a[:-4] + ".en.srt"
+        ix = snapshot(self.a, other, sub)
+        plan, review = build(ix, {self.a: probe(3840), other: probe()})
+        self.assertEqual(set(plan["selections"]), {self.a})
+        self.assertEqual(set(review["items"]), {sub})

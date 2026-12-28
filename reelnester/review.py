@@ -51,6 +51,8 @@ def prior_targets(plan, rows, previous):
 
 
 def _manual_check(src, entry, kind, nearby, previous):
+    if "素材未完成" in entry["reason"]:
+        return "等待下载结束并确认文件完整，再重新扫描。", []
     if "原盘" in entry["reason"]:
         return "保留整盘结构，核对主播放列表、发行版与光盘目录。", []
     if kind:

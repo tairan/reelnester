@@ -5,10 +5,14 @@ import os
 import subprocess
 import tempfile
 import unittest
+from itertools import permutations
 from pathlib import Path
 from unittest.mock import patch
 
-from reelnester import probe
+from reelnester import probe, quality
+from tests.test_planner import snapshot
+from tests.test_selection import build
+from tests.test_selection import probe as measurement
 
 
 def movie(**kwargs):
@@ -127,6 +131,113 @@ class QualityTests(unittest.TestCase):
                 self.assertEqual(probe.clean_quality(obj), {})
         selected = movie(codec_name="h264", disposition={"default": 1})
         self.assertEqual(probe.clean_quality(result(movie(), selected))["codec"], "h264")
+
+
+class ComparisonTests(unittest.TestCase):
+    def test_malformed_evidence_holds_the_group_before_ranking_or_reporting(self):
+        a, b = "_Incoming/A/Aurora.S01E02.mkv", "_Incoming/B/Aurora.S01E02.mkv"
+        ix = snapshot(a, b)
+        missing_subtitles = measurement(3840)
+        del missing_subtitles["subtitles"]
+        track = dict(codec="aac", channels=2)
+        for bad in (
+            missing_subtitles,
+            measurement(3840, subtitles="eng"),
+            measurement(3840, subtitles=[None]),
+            measurement(3840, codec=["hevc"]),
+            measurement(3840, codec="unknown"),
+            measurement(3840, audio="aac"),
+            measurement(3840, audio=[None]),
+            measurement(3840, audio=[track]),
+            measurement(3840, audio=[dict(track, language="")]),
+            measurement(3840, audio=[dict(track, language="und", codec=1)]),
+        ):
+            with self.subTest(bad=bad):
+                plan, review = build(ix, {a: measurement(), b: bad}, streams={})
+                self.assertFalse(plan["selections"])
+                self.assertEqual(set(review["items"]), {a, b})
+
+    def test_only_comparable_measurements_can_break_a_tie(self):
+        base = measurement(hdr="PQ", bit_depth=10)
+        for other, reason in (
+            (measurement(hdr="SDR", bit_depth=12), "高动态范围"),
+            (measurement(hdr="HLG", bit_depth=8, rate=9000000), "视频位深"),
+            (measurement(hdr="DV", bit_depth=10, rate=1000000), "同编码视频码率"),
+        ):
+            with self.subTest(other=other):
+                choice = quality.choose(("a", "b"), (), {"a": base, "b": other}, {})
+                self.assertEqual(choice, quality.Choice("a", reason + "优先"))
+        cross_codec = measurement(codec="h264", hdr="PQ", rate=9000000)
+        self.assertIsNone(quality.choose(("a", "b"), (), {"a": base, "b": cross_codec}, {}).winner)
+
+    def test_eliminated_copy_cannot_disable_a_later_metric_in_any_order(self):
+        for old, new, third, reason in (
+            (
+                measurement(rate=9000000),
+                measurement(rate=4000000, subtitles=["eng"]),
+                measurement(1280, codec="h264"),
+                "实测画面像素、同编码视频码率优先",
+            ),
+            (
+                measurement(hdr="PQ"),
+                measurement(hdr="SDR", bit_depth=12),
+                measurement(1280, hdr=""),
+                "实测画面像素、高动态范围优先",
+            ),
+            (
+                measurement(hdr="PQ", bit_depth=12),
+                measurement(hdr="HLG", bit_depth=10, rate=9000000),
+                measurement(hdr="SDR", bit_depth=0),
+                "高动态范围、视频位深优先",
+            ),
+            (
+                measurement(bitrate=6500000),
+                measurement(bitrate=5500000),
+                measurement(1280, codec="h264"),
+                "实测画面像素、同编码同档总码率优先",
+            ),
+        ):
+            probes = {"old": old, "new": new, "third": third}
+            for members in permutations(probes):
+                with self.subTest(reason=reason, members=members):
+                    choice = quality.choose(members, ("old",), probes, {})
+                    self.assertEqual(choice, quality.Choice("old", reason))
+
+    def test_lower_resolution_copy_must_still_pass_group_checks(self):
+        for third in (measurement(1280, audio=[]), measurement(1280, seconds=2200)):
+            probes = {"old": measurement(rate=9000000), "new": measurement(), "third": third}
+            self.assertIsNone(quality.choose(tuple(probes), ("old",), probes, {}).winner)
+
+    def test_missing_optional_metrics_do_not_penalize_a_version(self):
+        minimal = measurement(subtitles=["eng"])
+        for key in ("hdr", "bit_depth", "video_bitrate", "bitrate"):
+            del minimal[key]
+        self.assertIn("视频码率 未知", quality.summary(minimal))
+        for fields in (
+            {},
+            dict(hdr="", bit_depth=0, video_bitrate=0),
+            dict(hdr=["PQ"], bit_depth=1, video_bitrate="N/A", bitrate=-1),
+        ):
+            with self.subTest(fields=fields):
+                other = dict(minimal, **fields)
+                choice = quality.choose(("a", "b"), (), {"a": measurement(hdr="PQ"), "b": other}, {})
+                self.assertEqual(choice, quality.Choice("b", "内封字幕数量优先"))
+                self.assertEqual(quality.summary(other), quality.summary(minimal))
+
+    def test_summary_reports_the_measured_range_depth_and_total_bitrate(self):
+        record = measurement(hdr="HDR10+", bit_depth=10, bitrate=6200000)
+        other = dict(record, bitrate=5700000)
+        choice = quality.choose(("a", "b"), (), {"a": record, "b": other}, {})
+        self.assertEqual(choice, quality.Choice("a", "同编码同档总码率优先"))
+        evidence = quality.summary(record)
+        for label in ("HDR10+", "10 bit", "视频码率 5.00 Mbps", "总码率 6.20 Mbps"):
+            self.assertIn(label, evidence)
+
+    def test_exact_tie_requires_positive_integer_total_rates_for_both_files(self):
+        for rates in ((0, 0), (-1, -1), ("1", "1"), (True, True), (1, True), (1, 1.0)):
+            with self.subTest(rates=rates):
+                probes = {"a": measurement(bitrate=rates[0]), "b": measurement(bitrate=rates[1])}
+                self.assertIsNone(quality.choose(("a", "b"), ("b",), probes, {}).winner)
 
 
 class QualityAdapterTests(unittest.TestCase):

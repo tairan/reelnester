@@ -7,7 +7,7 @@ from itertools import count
 from pathlib import PurePosixPath as Path
 
 from .catalog import work_key
-from .companions import _SUBDIRS
+from .companions import _IMAGES, _SUBDIRS, _SUBS, _names
 from .quality import DUPLICATES, choose, summary
 from .signals import TYPES, VIDEO, code, disc_members
 from .tree import digest, norm, parent, path_key, reserved_path
@@ -245,8 +245,52 @@ def canonical_incumbent(path, root, season, number):
     )
 
 
+_UNFINISHED = re.compile(r"(?i)[._ -](?:partial|incomplete|truncated|downloading|下载中|未完成)$")
+_DOWNLOAD_SUFFIXES = {".aria2", ".!qb", ".part", ".crdownload", ".xltd"}
+
+
+def incomplete_members(rows):
+    """Exclude partial downloads and keep matching file-specific companions in place."""
+    held = set()
+    stems = set()
+    marked = set()
+    for p, row in rows.items():
+        if row["kind"] != "file" or row["change"] == "system":
+            continue
+        item = Path(p)
+        marker = item.suffix.casefold() in _DOWNLOAD_SUFFIXES or bool(_UNFINISHED.fullmatch(item.suffix))
+        video = item.with_suffix("") if marker else item
+        if video.suffix.casefold() not in VIDEO:
+            continue
+        if marker or row.get("size") == 0 or _UNFINISHED.search(video.stem):
+            held.add(p)
+            if marker:
+                marked.add(path_key(str(video)))
+            stems.add((path_key(parent(str(video))), path_key(video.stem)))
+    if stems:
+        for p, row in rows.items():
+            if row["kind"] != "file":
+                continue
+            if marked and path_key(p) in marked:
+                held.add(p)
+                continue
+            item = Path(p)
+            ext = item.suffix.casefold()
+            if ext not in _SUBS and ext not in _IMAGES and ext != ".nfo":
+                continue
+            folder = parent(p)
+            if ext in _SUBS and item.parent.name.casefold() in _SUBDIRS:
+                folder = parent(folder)
+            if any((path_key(folder), base) in stems for base, _ in _names(item.stem, ext)):
+                held.add(p)
+    return held
+
+
 def groups(rows, decisions, catalog, *, best):
     """Share the exact same group boundary between measurement and planning."""
+    incomplete = incomplete_members(rows) if best else set()
+    if incomplete:
+        decisions = {p: d for p, d in decisions.items() if p not in incomplete}
     roots = _select_roots(rows, catalog, decisions)
     reserved = _occupied(rows, roots, decisions)
     discs = disc_members(rows)
@@ -267,6 +311,7 @@ def groups(rows, decisions, catalog, *, best):
                     or rows[p]["change"] != "unchanged"
                     or p in decisions
                     or p in discs
+                    or p in incomplete
                     or not canonical_incumbent(p, root, season, number)
                 ):
                     blocked = True
@@ -337,15 +382,38 @@ def _tagged(path, tag, reserved):
 
 
 def _has_companions(path, rows):
-    folder = parent(path) + "/"
-    return any(
-        p != path
-        and p.startswith(folder)
-        and r["kind"] == "file"
-        and r["change"] != "system"
-        and Path(p).suffix.lower() not in VIDEO
-        for p, r in rows.items()
-    )
+    """Only exclude subtitles proven to belong to a different archived episode."""
+    folder = parent(path)
+    videos = defaultdict(list)
+    sides = []
+    for p, row in rows.items():
+        if not p.startswith(folder + "/") or row["kind"] != "file" or row["change"] == "system":
+            continue
+        item = Path(p)
+        if item.suffix.casefold() not in VIDEO:
+            sides.append(item)
+        elif parent(p) == folder:
+            videos[path_key(item.stem)].append(p)
+    season, episode, _, multi = code(Path(path).stem)
+    for side in sides:
+        ext = side.suffix.casefold()
+        if multi or season is None or not episode or ext not in _SUBS or str(side.parent) != folder:
+            return True
+        matches = [p for base, _ in _names(side.stem, ext) for p in videos.get(base, ())]
+        if len(matches) != 1:
+            return True
+        owner = matches[0]
+        other_season, other, _, ambiguous = code(Path(owner).stem)
+        if (
+            ambiguous
+            or not other
+            or season != other_season
+            or episode == other
+            or rows[owner]["change"] != "unchanged"
+            or not canonical_incumbent(owner, parent(folder), season, other)
+        ):
+            return True
+    return False
 
 
 def _select(group, rows, signals, decisions, quality, proposals, selections, reserved):
@@ -387,6 +455,7 @@ def _select(group, rows, signals, decisions, quality, proposals, selections, res
         item["evidence"].extend((summary(probe), choice.reason))
         proposals[path] = item
     selections[winner] = dict(
+        primary_target=proposals[winner]["target"],
         members=list(group.members),
         incumbents=list(group.incumbents),
         edition=group.edition,

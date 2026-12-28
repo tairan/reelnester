@@ -109,7 +109,12 @@ def measure(rows, groups, probes, root: Path, *, native):
     """Only compare two same-episode copies with a small but material time gap."""
 
     def compare(pair):
-        if len(pair) != 2 or not all(probes.get(p) for p in pair):
+        if len(pair) != 2 or not all(
+            isinstance(probes.get(p), dict)
+            and type(probes[p].get("seconds")) is int
+            and probes[p]["seconds"] > 0
+            for p in pair
+        ):
             return
         shorter, longer = sorted(pair, key=lambda p: probes[p]["seconds"])
         short, long = (probes[p]["seconds"] for p in (shorter, longer))
@@ -147,11 +152,17 @@ def supported(shorter, longer, probes, checks):
     if not needs_alignment(a, b):
         return False
     for check in checks:
-        if (check["shorter"], check["longer"]) != (shorter, longer):
+        if not isinstance(check, dict) or (check.get("shorter"), check.get("longer")) != (
+            shorter,
+            longer,
+        ):
             continue
-        offsets, correlations = check["offsets"], check["correlations"]
+        offsets, correlations = check.get("offsets"), check.get("correlations")
         return (
-            len(offsets) == len(correlations) == 3
+            isinstance(offsets, list)
+            and isinstance(correlations, list)
+            and len(offsets) == len(correlations) == 3
+            and all(type(value) in (int, float) for value in offsets + correlations)
             and all(0.85 <= c <= 1 for c in correlations)
             and max(offsets) - min(offsets) <= 2
             and all(min(abs(o), abs(b - a - o)) <= 2 for o in offsets)

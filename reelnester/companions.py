@@ -255,6 +255,11 @@ def _group(path, row, videos, metadata, rows, entries):
 
 def propose(rows, entries):
     """Return only unambiguous non-video decisions, without mutating inputs."""
+    return resolve_companions(rows, entries)[0]
+
+
+def resolve_companions(rows, entries, *, excluded=()):
+    """Keep file-specific bindings even when their destinations are unsafe."""
     matches, groups, metadata = defaultdict(list), defaultdict(list), defaultdict(list)
     discs = disc_members(rows)
     variants, versions = [], Counter()
@@ -294,8 +299,10 @@ def propose(rows, entries):
     for src, entry in entries.items():
         if entry["kind"] != "dir":
             reserved[path_key(entry["target"])].add(src)
-    results, counts = {}, Counter()
+    results, counts, owners = {}, Counter(), {}
     for p, path, row in files:
+        if p in excluded:
+            continue
         folder = parent(p)
         if path.parent.name.casefold() in _SUBDIRS and folder in groups:
             continue
@@ -310,6 +317,8 @@ def propose(rows, entries):
         if not proposal:
             continue
         dst, related, evidence = proposal
+        if related:
+            owners[p] = related
         if path_key(p) == path_key(dst) and parent(p) == parent(dst):
             dst = p
         if reserved.get(path_key(dst), set()) - {p}:
@@ -334,4 +343,4 @@ def propose(rows, entries):
                 status="duplicate", winner=entries[related]["winner"], reason="随对应视频保留副本"
             )
         counts[path_key(dst)] += 1
-    return {p: e for p, e in results.items() if counts[path_key(e["target"])] == 1}
+    return {p: e for p, e in results.items() if counts[path_key(e["target"])] == 1}, owners
