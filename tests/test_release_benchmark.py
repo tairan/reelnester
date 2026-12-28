@@ -1,5 +1,6 @@
 """Acceptance accounting tested on development cases only, never on the blind set."""
 
+import io
 import json
 import tempfile
 import unittest
@@ -176,7 +177,7 @@ class Reproduction(unittest.TestCase):
             patch("tests.blind_inputs.inputs", return_value=[SCENE]),
             patch("tests.blind_labels.labels", side_effect=self.annotate),
             patch.object(suite.benchmark_safety, "evaluate", return_value=safety()),
-            patch("builtins.print"),
+            patch("sys.stdout", io.StringIO()),
         ):
             self.enterContext(mock)
 
@@ -239,6 +240,38 @@ class Reproduction(unittest.TestCase):
                 self.assertEqual(result["errors"], ["freeze"])
                 for report in ("results.json", "results.md"):
                     self.assertNotIn(b"canary", (self.out / report).read_bytes())
+
+    def test_version_is_checked_before_any_diagnostics(self):
+        bad = {"project": {"version": "/synthetic/project-version"}}
+        for name, extra, args in (
+            ("ok", {}, []),
+            ("invalid", {"other": "x"}, []),
+            ("regression", {}, ["--regression"]),
+        ):
+            with (
+                self.subTest(name=name),
+                patch.dict(self.frozen, extra),
+                patch.object(suite.tomllib, "loads", return_value=bad),
+            ):
+                self.out = self.out.with_name(name)
+                with patch("sys.stdout", io.StringIO()) as console:
+                    result = self.invoke(1, *args)
+                self.assertNotIn("version", result)
+                self.assertFalse((self.out / "predictions.json").exists())
+                self.assertNotIn("project-version", console.getvalue())
+                for report in ("results.json", "results.md"):
+                    self.assertNotIn(b"project-version", (self.out / report).read_bytes())
+
+    def test_ascii_console_does_not_change_gate_or_utf8_report(self):
+        with io.TextIOWrapper(io.BytesIO(), encoding="ascii") as stream, patch("sys.stdout", stream):
+            self.assertFalse(self.invoke(2, "--require-targets")["release_ready"])
+        self.assertIn("发行阻断项", (self.out / "results.md").read_text(encoding="utf-8"))
+
+    def test_different_release_version_requires_explicit_regression(self):
+        with patch.object(suite.tomllib, "loads", return_value={"project": {"version": "0.3.0"}}):
+            self.assertEqual(self.invoke(1)["errors"], ["freeze"])
+            self.out = self.out.with_name("new-release")
+            self.assertFalse(self.invoke(0, "--regression")["same_product"])
 
     def test_unsafe_target_blocks_even_when_measurement_completed(self):
         matrix = safety()

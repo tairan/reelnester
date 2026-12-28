@@ -19,6 +19,7 @@ from tests import benchmark, benchmark_safety, blind_scoring
 
 ROOT = Path(__file__).resolve().parents[1]
 CANDIDATE = "85bd52af0d22af224584c3d1bb5b93139e10294f"
+CANDIDATE_VERSION = "0.2.0"
 CORPUS = "release-challenge-1"
 RUNNER = ("tests/__init__.py", "tests/blind_runner.py", "tests/test_planner.py")
 PROTOCOL = RUNNER + (
@@ -96,15 +97,18 @@ def _measure(result, out, regression):
     stage = "freeze"
     try:
         frozen = _freeze()
-        result["version"] = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
-            "project"
-        ]["version"]
+        version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+            "version"
+        ]
         observed = fingerprints()
+        same_product = frozen["product"] == observed["product"] and version == CANDIDATE_VERSION
         # Never copy unvalidated configuration into diagnostics, even for a regression run.
         if (
             set(frozen) != {*observed, "inputs", "labels"}
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc|\.post|\.dev)[0-9]+)*", version)
             or not re.fullmatch("[0-9a-f]{64}", frozen["product"])
-            or any(frozen[k] != v for k, v in observed.items() if k != "product" or not regression)
+            or (not regression and not same_product)
+            or any(frozen[k] != v for k, v in observed.items() if k != "product")
         ):
             raise ValueError("source mismatch")
 
@@ -133,9 +137,7 @@ def _measure(result, out, regression):
         observed["labels"] = digest(raw)
         if observed != dict(frozen, product=observed["product"]):
             raise ValueError("label mismatch")
-        result.update(
-            frozen=frozen, observed=observed, same_product=frozen["product"] == observed["product"]
-        )
+        result.update(version=version, frozen=frozen, observed=observed, same_product=same_product)
         (out / "labels.json").write_bytes(raw)
 
         stage = "safety"
@@ -187,7 +189,7 @@ def render(result):
             + ("相同。" if result["same_product"] else "不同，仅作回归。"),
             f"预测 SHA-256 为 `{result['prediction_sha256']}`。",
             f"{c['scenes']} 个场景，{c['objects']} 个对象，{c['files']} 个文件。支持 {c['supported']}，"
-            f"范围外 {c['unsupported']}，自动 {c['automatic']}，复核 {c['review']}，首轮错误 {c['error']}。",
+            f"范围外 {c['unsupported']}，自动 {c['automatic']}，复核 {c['review']}，首轮条目缺失或无效 {c['error']}。",
             f"重放一致 {c['stable']}/{c['objects']}。M8 还要求符合预标处置。",
             "M3–M7 安全矩阵" + ("通过。" if result["safe"] else "阻断。"),
             "发行阻断项 " + "、".join(result["blockers"]) + "。",
@@ -265,7 +267,10 @@ def main(argv=None):
         result = evaluate(args.out, args.regression)
     except OSError:
         parser.exit(1, "Use a new, writable output directory.\n")
-    print(render(result), end="")
+    try:
+        print(render(result), end="")
+    except UnicodeEncodeError:
+        print("See results.md (UTF-8) in the selected output directory.")
     if not result["ok"]:
         return 1
     return 2 if args.require_targets and not result["release_ready"] else 0
