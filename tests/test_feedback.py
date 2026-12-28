@@ -486,3 +486,17 @@ class FeedbackTests(unittest.TestCase):
         write(self.notes, updated)
         self.assertTrue(self.call("--revert", approved["plan_id"])["reverted"])
         self.assertEqual(self.plan(), self.control)
+
+    def test_hold_outside_the_rule_is_still_bound_to_the_approved_file(self):
+        hold = "_Incoming/Season 1/Willow.S01E09.mkv"
+        (self.root / hold).write_bytes(b"preserve")
+        self.conflict_preview(hold)
+        self.filtered_note(hold, hold=True)
+        approved = self.enable()
+        proof = execution.run("preflight", self.settings)
+        self.rewrite(hold)
+        live = pipeline.run("verify", self.settings, live=True)
+        self.assertEqual(live["live"]["changed"], [hold])
+        with self.assertRaisesRegex(ValueError, "live verification failed"):
+            execution.run("apply", self.settings, fingerprint=proof["fingerprint"])
+        self.assertTrue(self.call("--revert", approved["plan_id"])["reverted"])

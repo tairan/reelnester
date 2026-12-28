@@ -8,12 +8,59 @@ from .companions import resolve_companions, subtitle_sources
 from .planner import _conflicts, _subtitle_blocks
 from .policy_compare import _decisions, _matches
 from .resolve import Decision, resolve
-from .signals import VIDEO, code, extract, names
+from .signals import SEASON, VIDEO, _series, code, extract, names
 from .tree import parent
 
 
 def _video(path):
     return Path(path).suffix.lower() in VIDEO
+
+
+def _numbers(nfo, key, default=None):
+    """Duplicate tags are retained as raw claims by the inventory parser."""
+    conflict = nfo.get("conflicts", {}).get(key)
+    if not conflict:
+        return {nfo.get(key, default)}
+    values = set()
+    for raw in conflict:
+        if key in ("season", "episode") and raw[:1].lower() == key[0]:
+            raw = raw[1:]
+        if raw.isascii() and raw.isdigit() and len(raw) <= 12:
+            values.add(int(raw))
+    return values
+
+
+def _same_episode(path, sig, work, titles, season, episodes):
+    """Check original path and sidecar pairs separately, even if they disagree."""
+    stem = Path(path).stem
+    number, episode, cut, _ = code(stem)
+    if (
+        number == season
+        and episode in episodes
+        and any(title_key(name) in titles for name in names(stem[:cut]))
+    ):
+        return True
+    if not sig:
+        return False
+    # An explicit show title in the NFO is meaningful even when the file
+    # itself is named after the episode. A parent folder alone is weaker.
+    labels = set(sig.file_names or sig.titles)
+    if not sig.file_names and sig.outer_season is not None:
+        labels.update(names(SEASON.sub(" ", Path(sig.folder).name)))
+    for group in sig.nfo_titles:
+        labels.update(group)
+    if f"tv/{sig.nfo_id}" != work and not any(title_key(t) in titles for t in labels):
+        return False
+    if sig.season == season and sig.episode in episodes:
+        return True
+    nfo = sig.ep_nfo
+    if season in _numbers(nfo, "season", sig.season) and episodes & _numbers(
+        nfo, "episode", sig.episode
+    ):
+        return True
+    # Preserve nested season directories even when a nearer directory
+    # or a conflicting sidecar supplied the primary season.
+    return episode in episodes and season in (number, sig.outer_season, *_series(path)[1])
 
 
 def _overlap(rows, bundle, base, rule, truth, before, reviewed):
@@ -37,7 +84,7 @@ def _overlap(rows, bundle, base, rule, truth, before, reviewed):
             yield path
             continue
         sig = signals.get(path)
-        if sig and sig.ep_nfo.get("tmdb") in episode_ids:
+        if sig and episode_ids & _numbers(sig.ep_nfo, "tmdb"):
             yield path
             continue
         identity = ref if "work" in ref else before[path]
@@ -48,29 +95,8 @@ def _overlap(rows, bundle, base, rule, truth, before, reviewed):
                 and identity.get("episode") in episodes
             ):
                 yield path
-        elif _video(path):
-            # A status label cannot prove independence. Use the same episode,
-            # series and season folder evidence as the original resolver.
-            if (
-                sig
-                and sig.season == scope["season"]
-                and sig.episode in episodes
-                and (
-                    f"tv/{sig.nfo_id}" == rule["work"]
-                    or any(title_key(t) in titles for t in sig.file_names or sig.titles)
-                )
-            ):
-                yield path
-                continue
-            # Explicit original numbering still matters when metadata disagrees.
-            stem = Path(path).stem
-            season, episode, cut, _ = code(stem)
-            if (
-                season == scope["season"]
-                and episode in episodes
-                and any(title_key(name) in titles for name in names(stem[:cut]))
-            ):
-                yield path
+        elif _video(path) and _same_episode(path, sig, rule["work"], titles, scope["season"], episodes):
+            yield path
 
 
 def _category(path, old, new, ref, correct, prior, rule, promoted):

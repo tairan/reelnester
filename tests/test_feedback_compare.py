@@ -236,12 +236,19 @@ class FeedbackCompareTests(unittest.TestCase):
             ("Lantern/Season 1/01.mkv", True),
             ("Lantern/Season 1/E01.mkv", True),
             ("Lantern/Season 1/S01E01.mkv", True),
+            ("Lantern Season 1/E01.mkv", True),
+            ("Lantern.S01/01.mkv", True),
+            ("Lantern Season 1/S02/E01.mkv", True),
+            ("Lantern Season 1 1080p/E01.mkv", True),
             ("Beacon/Season 1/E01.mkv", True),
             ("Starlight/Season 1/01.mkv", True),
             ("OtherShow/Season 1/01.mkv", False),
             ("Lantern/Season 2/E01.mkv", False),
             ("Lantern/Season 1/E05.mkv", False),
             ("Lantern/Season 1/OtherShow.E01.mkv", False),
+            ("Lantern S01/OtherShow.E01.mkv", False),
+            ("Lantern Season 2/E01.mkv", False),
+            ("Lantern Season 1/E05.mkv", False),
         ]:
             with self.subTest(name=name):
                 variant = "_Incoming/" + name
@@ -269,3 +276,57 @@ class FeedbackCompareTests(unittest.TestCase):
         self.assertTrue({"negative", "overlap"} <= self.codes())
         self.rows[video[:-4] + ".nfo"]["nfo"]["tmdb"] = 8888
         self.assertFalse(self.codes())
+
+    def test_conflicting_labels_cannot_conceal_the_original_series_or_season(self):
+        self.bundle["facts"]["works"] = {"tv/901": dict(name="Beacon", aliases=["Starlight"])}
+        for name, show, season, episode, repeated in [
+            ("Lantern/Season 1/E01.mkv", "", 2, 1, True),
+            ("Season 1/Lantern.E01.mp4", "", 2, 1, True),
+            ("Lantern/Season 1/Season 2/E01.mkv", "", 2, 1, True),
+            ("Lantern 第一季/Season 2/E01.mkv", "", 2, 6, True),
+            ("Season 1/Pilot.S01E01.mkv", "Beacon", 1, 1, True),
+            ("Season 1/Pilot.mkv", "Lantern", 1, 2, True),
+            ("Season 1/Pilot.mkv", "Starlight", 1, 1, True),
+            ("Season 1/Lantern.E06.mkv", "", 1, 1, True),
+            ("Lantern/Season 2/S02E06.mkv", "", 1, 1, True),
+            ("Lantern/Season 1/E06.mkv", "", 2, 1, False),
+            ("Lantern/Season 2/S03/E01.mkv", "", 3, 1, False),
+            ("Season 2/Lantern.E01.mkv", "", 2, 1, False),
+            ("Season 1/Pilot.S01E01.mkv", "Other", 1, 1, False),
+            ("Season 1/Lantern.E06.mkv", "", 1, 6, False),
+        ]:
+            with self.subTest(name=name, show=show, season=season, episode=episode):
+                p = "_Incoming/" + name
+                side = p[:-4] + ".nfo"
+                self.rows[p] = dict(self.rows[NEGATIVE], inode=101)
+                self.rows[side] = dict(
+                    self.rows[NEGATIVE],
+                    inode=102,
+                    nfo=dict(type="episodedetails", showtitle=show, season=season, episode=episode),
+                )
+                self.base["entries"][p] = self.entries[p] = review(p)
+                self.truth = {HIT: expected(), p: dict(status="review")}
+                codes = self.codes()
+                del self.rows[p], self.rows[side], self.base["entries"][p], self.entries[p]
+                self.assertEqual(codes, {"negative", "overlap"} if repeated else set())
+
+    def test_conflicting_episode_tags_still_identify_training_copies(self):
+        self.base["entries"][TRAIN]["media"]["episode_id"] = 7021
+        self.entries[TRAIN]["media"]["episode_id"] = 7021
+        video = "_Incoming/Lantern.S02E06.mkv"
+        self.rows[video] = dict(self.rows[NEGATIVE], inode=102)
+        self.base["entries"][video] = self.entries[video] = review(video)
+        self.truth = {HIT: expected(), video: dict(status="review")}
+        for fields, repeated in [
+            (dict(episode=1, conflicts=dict(season=["S01", "2"])), True),
+            (dict(season=1, conflicts=dict(episode=["6", "e01"])), True),
+            (dict(conflicts=dict(tmdb=["7021", "8888"])), True),
+            (dict(episode=1, conflicts=dict(season=["3", "2"])), False),
+            (dict(season=1, conflicts=dict(episode=["6", "e08"])), False),
+            (dict(conflicts=dict(tmdb=["8888", "9999"])), False),
+        ]:
+            with self.subTest(fields=fields):
+                self.rows[video[:-4] + ".nfo"] = dict(
+                    self.rows[NEGATIVE], inode=103, nfo=dict(type="episodedetails", **fields)
+                )
+                self.assertEqual(self.codes(), {"negative", "overlap"} if repeated else set())

@@ -56,7 +56,7 @@ def _trial(settings, index, base, bundle, example, exclusions, truth, correction
             draft = pipeline.calculate(index, proposed)
         except ValueError as exc:
             report["blockers"].append(dict(code="validation", source="", reason=str(exc)))
-    tracked = labels.keys() | rule["sources"].keys() | rule["matches"].keys() | rule["exceptions"].keys()
+    tracked = labels.keys() | corrections.keys() | rule["matches"].keys() | rule["exceptions"].keys()
     if draft:
         tracked.update(
             p
