@@ -2,6 +2,7 @@
 
 import re
 from collections import defaultdict
+from dataclasses import replace
 from datetime import date
 from pathlib import PurePosixPath as Path
 
@@ -10,7 +11,7 @@ from .catalog import title_key, work_titles
 from .episodes import Episodes
 from .providers import ProviderError
 from .research import PAGE_LIMIT
-from .signals import TYPES, VIDEO, context
+from .signals import SEASON, TYPES, VIDEO, context, number
 from .tree import path_key, require
 
 
@@ -143,9 +144,11 @@ def _tables(store, work, seasons):
     return index, tables
 
 
-def _episode(sig, work, old, index, tables):
+def _episode(sig, work, old, index, tables, folders):
     if sig.order or "合并集号" in sig.flags:
         return "episode_unknown", "合并集或发行顺序未核实"
+    if len(folders) > 1 or sig.season is not None and folders - {sig.season}:
+        return "episode_mismatch", f"上级季目录 {sorted(folders)} 与文件或同名 NFO 季号不一致"
     if sig.competing_seasons or "分集 NFO 编号冲突" in sig.flags or "季目录编号冲突" in sig.flags:
         return "episode_mismatch", "季目录、文件或同名 NFO 编号冲突"
     if sig.season is None or not sig.episode or sig.conflicts:
@@ -181,21 +184,64 @@ def _gap(path, ident, item, as_of):
     )
 
 
+def _heading(text):
+    """Only a complete numbered heading can contradict a season, not a descriptive alias."""
+    text = text.strip()
+    if match := SEASON.fullmatch(text):
+        return number(match[1] or match[2])
+    if match := re.fullmatch(r"(?i)(?:season|季)\s*([0-9]{1,3})", text):
+        return int(match[1])
+
+
+def _directory(name):
+    season = _heading(name)
+    return context(name + "/_")[1] if season is None else season
+
+
+def _folders(parts):
+    """An intervening release or resolution directory does not break the season scope."""
+    return {n for name in parts if (n := _directory(name)) is not None}
+
+
+def _conflicting_seasons(folder, meta, season, work):
+    numbers = _folders(folder.split("/")[2:]) | {season}
+    if not meta:
+        return numbers if len(numbers) > 1 else None
+    for field in ("title", "originaltitle"):
+        if (n := _heading(meta.get(field, ""))) is not None:
+            numbers.add(n)
+    if type(meta.get("season")) is int:
+        numbers.add(meta["season"])
+    if (
+        len(numbers) > 1
+        or meta.get("type") != "season"
+        or meta.get("error")
+        or meta.get("conflicts")
+        or meta.get("season", season) != season
+        or meta.get("showtitle")
+        and title_key(meta["showtitle"]) not in work_titles(work)
+    ):
+        return numbers
+
+
+def _location(paths, root):
+    return min(paths, key=lambda p: (p.count("/"), p), default=root)
+
+
 def inspect(rows, signals, store, as_of, prior, *, excluded=()):
     """Check occupied slots before reporting gaps, even across multiple release folders."""
     require(store.offline, "library audit requires offline metadata")
     videos = defaultdict(list)
-    scopes = defaultdict(dict)
+    scopes = defaultdict(lambda: defaultdict(set))
     skipped = defaultdict(set)
     # A disc may contain the whole season. It occupies the scope even though its
     # files are deliberately absent from ordinary video and attachment checks.
     discs = defaultdict(set)
     for path in excluded:
-        parts = path.split("/", 3)
+        parts = path.split("/")
         if len(parts) >= 3 and parts[0] != "Movies":
             root = "/".join(parts[:2])
-            season = context(root + "/" + parts[2] + "/_")[1] if len(parts) == 4 else None
-            discs[root].add(season)
+            discs[root].update(_folders(parts[2:-1]) or {None})
     nfos = {}
     issues, expected = [], {}
     for path, row in sorted(rows.items()):
@@ -206,14 +252,20 @@ def inspect(rows, signals, store, as_of, prior, *, excluded=()):
         if row.get("nfo"):
             key = path_key(path)
             nfos[key] = row["nfo"] if key not in nfos else {"error": "multiple_nfo"}
-        if row["kind"] == "dir" and len(parts) == 3 and parts[0] != "Movies":
-            _, season = context(path + "/_")
-            if season is not None:
-                scopes[root][season] = path
+        if parts[0] == "Movies":
+            continue
+        if row["kind"] == "dir" and (season := _directory(parts[-1])) is not None:
+            scopes[root][season].add(path)
+        if parts[-1].casefold() == "season.nfo":
+            for season in _folders(parts[2:-1]):
+                scopes[root][season].add(str(Path(path).parent))
         if row["kind"] == "special":
-            _, branch = context(path + "/_")
-            if branch is not None or not Path(path).suffix or Path(path).suffix.lower() in VIDEO:
-                skipped[root].add(branch if branch is not None else context(path)[1])
+            if (
+                _directory(parts[-1]) is not None
+                or not Path(path).suffix
+                or Path(path).suffix.lower() in VIDEO
+            ):
+                skipped[root].update(_folders(parts[2:]) or {None})
     for path, sig in sorted(signals.items()):
         parts = path.split("/")
         if len(parts) < 3 or parts[0] not in TYPES:
@@ -227,7 +279,7 @@ def inspect(rows, signals, store, as_of, prior, *, excluded=()):
             and sig.season is not None
             and not sig.competing_seasons
         ):
-            scopes[root].setdefault(sig.season, root)
+            scopes[root].setdefault(sig.season, set())
 
     held, occupied, pending = set(), set(), {}
     for root in sorted(videos.keys() | scopes.keys() | discs.keys()):
@@ -247,7 +299,7 @@ def inspect(rows, signals, store, as_of, prior, *, excluded=()):
                 issues.append(
                     finding(
                         "season_unknown",
-                        places.get(season, root),
+                        _location(places.get(season, ()), root),
                         proof,
                         "原盘内容未展开，暂停缺集判断",
                         work=ident,
@@ -257,9 +309,23 @@ def inspect(rows, signals, store, as_of, prior, *, excluded=()):
         for sig in group:
             path = sig.path
             old = prior.get(path, {})
+            folders = _folders(path.split("/")[2:-1])
+            if (
+                len(folders) == 1
+                and sig.episode
+                and not sig.order
+                and (sig.season is None or "缺少有效作品名" in sig.flags)
+            ):
+                # The work root was checked independently above. A bare E01 can
+                # inherit its explicit season through a version folder.
+                sig = replace(
+                    sig,
+                    season=next(iter(folders)) if sig.season is None else sig.season,
+                    flags=tuple(flag for flag in sig.flags if flag != "缺少有效作品名"),
+                )
             conflict = _identity(sig, work, old, store)
             if not conflict and work["kind"] == "tv":
-                conflict = _episode(sig, work, old, index, tables)
+                conflict = _episode(sig, work, old, index, tables, folders)
             if conflict:
                 code, reason = conflict
                 ctx = dict(work=ident)
@@ -270,12 +336,11 @@ def inspect(rows, signals, store, as_of, prior, *, excluded=()):
                     continue
                 seasons = {
                     sig.season,
+                    *folders,
                     *sig.competing_seasons,
                     sig.ep_nfo.get("season"),
                     old.get("season"),
                 }
-                if "季目录编号冲突" in sig.flags:
-                    seasons.update(context(str(p) + "/_")[1] for p in Path(path).parents)
                 held.update((ident, s) for s in seasons - {None} or {None})
                 continue
             item = work
@@ -285,22 +350,27 @@ def inspect(rows, signals, store, as_of, prior, *, excluded=()):
             seconds = old.get("stream", {}).get("seconds") or item.get("runtime", 0) * 60
             if type(seconds) is int and seconds > 0:
                 expected[path] = seconds
-        for season, path in places.items():
+        for season, paths in places.items():
+            for folder in sorted(paths or {root}):
+                meta = nfos.get(path_key(folder + "/season.nfo"))
+                conflicts = _conflicting_seasons(folder, meta, season, work)
+                if conflicts and (meta or any((ident, n) not in held for n in conflicts)):
+                    held.update((ident, n) for n in conflicts)
+                    source = "季目录与 season.nfo" if meta else "嵌套季目录"
+                    issues.append(
+                        finding(
+                            "season_unknown",
+                            folder,
+                            proof,
+                            f"{source}归属无法核实，涉及季号 {sorted(conflicts)}",
+                            work=ident,
+                            season=season,
+                        )
+                    )
             if (ident, None) in held or (ident, season) in held:
                 continue
-            meta = nfos.get(path_key(path + "/season.nfo"), {})
-            if (
-                season not in tables
-                or meta
-                and (
-                    meta.get("type") != "season"
-                    or meta.get("error")
-                    or meta.get("conflicts")
-                    or meta.get("season", season) != season
-                    or meta.get("showtitle")
-                    and title_key(meta["showtitle"]) not in work_titles(work)
-                )
-            ):
+            path = _location(paths, root)
+            if season not in tables:
                 issues.append(
                     finding(
                         "season_unknown",
@@ -317,7 +387,7 @@ def inspect(rows, signals, store, as_of, prior, *, excluded=()):
     for (ident, season), (path, table) in sorted(pending.items()):
         if (ident, None) in held or (ident, season) in held:
             continue
-        for number, item in sorted(table.items()):
-            if (ident, season, number) not in occupied:
+        for episode, item in sorted(table.items()):
+            if (ident, season, episode) not in occupied:
                 issues.append(_gap(path, ident, item, as_of))
     return issues, expected

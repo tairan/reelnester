@@ -57,14 +57,28 @@ def _ordinary(rows):
     }
 
 
+_QUALITY = r"(?:720p|1080p|2160p)"
+_VERSION = re.compile(rf"(?i)(?:[ ._-]+{_QUALITY}|[ ._-]*\[{_QUALITY}\])$")
+
+
+def _bonus(path):
+    return any(part.casefold() in discs._BONUS for part in path.split("/")[2:-1])
+
+
 def _layout(rows, paths, all_rows):
     # The lack of a move proposal says nothing about whether an owner exists.
     # Preserve ambiguous matches and conventional group-wide art or metadata.
     stems = defaultdict(set)
+    possible = defaultdict(set)
     scopes = set()
     for p in paths:
         item = PurePosixPath(p)
         stems[parent(p)].add(path_key(item.stem))
+        # Alternative stems may prevent a false orphan warning, never establish ownership.
+        variants = {path_key(item.stem), path_key(_VERSION.sub("", item.stem))} - {""}
+        possible[item.parent].update(variants)
+        if len(item.parent.parts) >= 3 and re.fullmatch(_QUALITY, item.parent.name, re.I):
+            possible[item.parent.parent].update(variants)
         if alt := companions._VARIANT.fullmatch(item.stem):
             stems[parent(p)].add(path_key("".join(alt.groups())))
         scopes.update(map(str, item.parents))
@@ -93,7 +107,10 @@ def _layout(rows, paths, all_rows):
                     folder = scope.parent
                     break
         names = stems[str(folder)]
-        if any(key in names for key, _ in companions._names(item.stem, ext)):
+        if any(
+            key in names or ext in companions._SUBS and key in possible[folder]
+            for key, _ in companions._names(item.stem, ext)
+        ):
             continue
         if ext in companions._IMAGES:
             # Artwork may be shared, including custom artwork in its own folder.
@@ -158,11 +175,21 @@ def run(settings, *, as_of=None, deep=()):
     )
     deep = set(deep)
     require(deep.issubset(paths), "--deep requires an exact relative path to an archived video")
-    signals = extract(rows, {}, include=paths, orders=release_orders(settings))
+    # Bonus material has its own technical checks. A trailer must never inherit
+    # the feature's expected length or count towards episode coverage.
+    main = {p: row for p, row in rows.items() if not _bonus(p)}
+    signals = extract(main, {}, include=paths, orders=release_orders(settings))
     store = Store(True, settings.state / "cache", legacy_dir=settings.legacy_cache)
-    excluded = (p for p, row in data["rows"].items() if p not in rows and row["kind"] != "dir")
+    excluded = (
+        p for p, row in data["rows"].items() if p not in rows and row["kind"] != "dir" and not _bonus(p)
+    )
     items, expected = audit_identity.inspect(
-        rows, signals, store, as_of, _prior(settings, data), excluded=excluded
+        main, signals, store, as_of, _prior(settings, data), excluded=excluded
+    )
+    items.extend(
+        finding("identity_unknown", p, "附属视频单独检查，不套用主片时长或统计季集")
+        for p in paths
+        if p not in main
     )
     items.extend(_layout(rows, paths, data["rows"]))
     root = settings.probe_root if source.host else Path(source.root)

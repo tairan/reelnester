@@ -17,7 +17,7 @@ from reelnester.cli import main
 from reelnester.config import Settings
 from reelnester.demo import prepare
 from reelnester.io import read
-from tests.audit_acceptance import AS_OF, FIRST, SECOND, SHOW, _seed
+from tests.audit_acceptance import AS_OF, FIRST, MINT, SECOND, SHOW, _seed
 
 
 class ArchiveAudit(unittest.TestCase):
@@ -133,6 +133,66 @@ class ArchiveAudit(unittest.TestCase):
                 "Movies/Vacant/poster.jpg",
             ],
         )
+
+    def test_possible_subtitle_versions_only_suppress_orphans_in_their_own_scope(self):
+        for name in (
+            "Show.S01E01.720p.mkv",
+            "Show.S01E01 [1080p].mkv",
+            "Show.S01E01.zh.srt",
+            "1080p/Show.S01E03.mkv",
+            "Subs/Chinese/Show.S01E03.en.srt",
+            "Show.S01E02.zh.srt",
+            "Other.S01E01.zh.srt",
+            "Subs/Missing.en.srt",
+            "Show.S01E04.zh.srt",
+            "Show.S01E05.en.ass",
+            "Show.S01E06.1080p.mkv",
+            "Show.S01E06.720p.en.srt",
+            "Show.S01E07 [1080p].mkv",
+            "Show.S01E07.fr.srt",
+            "Show.S01E08.720p.mkv",
+            "Show.S01E08.zh.idx",
+            "Show.S01E08.zh.sub",
+        ):
+            self.add(FIRST + "/" + name)
+        self.add(SECOND + "/Show.S01E04.mkv")
+        self.add("TV Shows/Other (2019)/Season 01/Show.S01E05.mkv")
+        report = audit.run(self.settings, as_of=AS_OF)
+        self.assertCountEqual(
+            [i["path"] for i in report["findings"] if i["code"] == "orphan_attachment"],
+            [
+                FIRST + "/" + p
+                for p in (
+                    "Show.S01E02.zh.srt",
+                    "Other.S01E01.zh.srt",
+                    "Subs/Missing.en.srt",
+                    "Show.S01E04.zh.srt",
+                    "Show.S01E05.en.ass",
+                    "Show.S01E06.720p.en.srt",
+                )
+            ],
+        )
+
+    def test_extras_are_checked_without_comparing_to_feature_runtime(self):
+        _seed(self.state / "cache")
+        extras = [
+            MINT + "/" + folder + "/01.mkv"
+            for folder in ("Trailers", "Bonus", "花絮", "预告片", "Extras/Bloopers")
+        ]
+        extras.append(SHOW + "/Extras/Season 01/01.mkv")
+        main = MINT + "/Mint Field (2020).mkv"
+        for name in [*extras, main]:
+            self.add(name, b"synthetic")
+        info = dict(width=160, height=90, seconds=4, codec="ffv1")
+        with patch("reelnester.probe.read_info", return_value=info):
+            report = audit.run(self.settings, as_of=AS_OF)
+        self.assertEqual(report["videos"], len(extras) + 1)
+        self.assertTrue(report["partial"])
+        self.assertCountEqual(
+            [(i["path"], i["code"]) for i in report["findings"]],
+            [(main, "suspected_truncation"), *((p, "identity_unknown") for p in extras)],
+        )
+        self.assertTrue(all(report["checks"][p]["headers"] == info for p in extras))
 
     def test_an_unchecked_disc_is_not_an_empty_season(self):
         _seed(self.state / "cache")

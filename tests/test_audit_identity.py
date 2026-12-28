@@ -44,7 +44,7 @@ class IdentityAudit(unittest.TestCase):
             air_date=aired,
         )
 
-    def audit(self, *videos, nfos=None, dirs=(), special=(), prior=None):
+    def audit(self, *videos, nfos=None, dirs=(), special=(), prior=None, excluded=()):
         nfos = {ROOT + "/tvshow.nfo": self.meta} if nfos is None else nfos
         rows = snapshot(existing=[*videos, *nfos, *special], directories=dirs)["rows"]
         for path, meta in nfos.items():
@@ -53,7 +53,9 @@ class IdentityAudit(unittest.TestCase):
             rows[path]["kind"] = "special"
         signals = extract(rows, {}, include=videos)
         before = deepcopy(rows)
-        issues, expected = inspect(rows, signals, Store(True, self.cache), AS_OF, prior or {})
+        issues, expected = inspect(
+            rows, signals, Store(True, self.cache), AS_OF, prior or {}, excluded=excluded
+        )
         self.assertEqual(rows, before)
         return [(i["code"], i["path"], i.get("season"), i.get("episode")) for i in issues], expected
 
@@ -176,3 +178,68 @@ class IdentityAudit(unittest.TestCase):
             FIRST + "/season.nfo": dict(type="season", showtitle="Other"),
         }
         self.assertEqual(self.audit(VIDEO, nfos=nfos)[0], [("season_unknown", FIRST, 1, None)])
+
+    def test_version_directories_do_not_hide_any_explicit_ancestor_season(self):
+        for branch in ("1080p", "WEB-DL", "Edition A", "Edition A/WEB-DL", "WEB-DL/Season 02/1080p"):
+            with self.subTest(branch=branch):
+                video = f"{FIRST}/{branch}/Aurora (2020) - S02E01.mkv"
+                self.assertEqual(
+                    self.audit(video, dirs=[SECOND]), ([("episode_mismatch", video, 2, 1)], {})
+                )
+        folder = ROOT + "/Edition B/第1季"
+        nested = folder + "/1080p/Aurora.S01E01.mkv"
+        self.assertEqual(self.audit(nested)[0], [("missing_episode", folder, 1, 2)])
+        for stem in ("Aurora.E01", "E01", "01"):
+            with self.subTest(stem=stem):
+                copy = f"{FIRST}/WEB-DL/{stem}.mp4"
+                issues, expected = self.audit(VIDEO, copy)
+                self.assertEqual(issues, [("missing_episode", FIRST, 1, 2)])
+                self.assertEqual(expected, {VIDEO: 2400, copy: 2400})
+
+    def test_each_season_directory_and_its_metadata_can_hold_only_the_implicated_seasons(self):
+        third = ROOT + "/Season 03"
+        self.seed(("detail", "tv", 71), dict(self.work, seasons={"1": 2, "2": 1, "3": 1}))
+        self.seed(("season", 71, 3), [self.episode(1, season=3)])
+        for branch, fields in (
+            ("S01", dict(season=2, showtitle="Other")),
+            ("Season 01", dict(title="Season 2")),
+            ("Season 01", dict(title="Season 002")),
+            ("Edition A/S01", dict(title="季 2")),
+            ("Season 01/WEB-DL", dict(title="第2季")),
+            ("第一季", dict(title="第二季")),
+        ):
+            with self.subTest(branch=branch, fields=fields):
+                folder = ROOT + "/" + branch
+                nfos = {
+                    ROOT + "/tvshow.nfo": self.meta,
+                    folder + "/season.nfo": dict(type="season", **fields),
+                }
+                issues, _ = self.audit(VIDEO, nfos=nfos, dirs=[SECOND, third])
+                self.assertCountEqual(
+                    issues, [("season_unknown", folder, 1, None), ("missing_episode", third, 3, 1)]
+                )
+        nested = FIRST + "/Edition B/Season 02"
+        self.assertCountEqual(
+            self.audit(dirs=[nested, third])[0],
+            [("season_unknown", nested, 2, None), ("missing_episode", third, 3, 1)],
+        )
+
+    def test_consistent_season_aliases_share_occupancy_but_descriptive_titles_are_not_numbers(self):
+        folder = ROOT + "/S01"
+        copy = folder + "/Aurora.S01E02.mkv"
+        for title in ("Season 01", "季 1", "第1季", "Season 2 Chronicles", "第二季的风", "2"):
+            with self.subTest(title=title):
+                nfos = {
+                    ROOT + "/tvshow.nfo": self.meta,
+                    folder + "/season.nfo": dict(type="season", title=title, season=1),
+                }
+                self.assertEqual(self.audit(VIDEO, copy, nfos=nfos)[0], [])
+
+    def test_excluded_disc_or_link_below_a_version_directory_does_not_hide_other_seasons(self):
+        root = ROOT + "/Edition B/Season 01"
+        disc = root + "/Disc 1/BDMV/STREAM/00001.m2ts"
+        other = ("missing_episode", SECOND, 2, 1)
+        issues, _ = self.audit(dirs=[root, SECOND], excluded=[disc])
+        self.assertCountEqual(issues, [("season_unknown", root, 1, None), other])
+        issues, _ = self.audit(VIDEO, dirs=[SECOND], special=[FIRST + "/WEB-DL/link.mkv"])
+        self.assertEqual(issues, [other])
