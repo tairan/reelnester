@@ -9,7 +9,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import companions, index_walk, inventory, layout, pipeline, signals
+from . import companions, index_walk, inventory, layout, pipeline, quality, signals
 from .config import Settings
 from .io import read
 from .tree import digest, parent, path_key, require, reserved_path
@@ -86,19 +86,29 @@ def _manifest(data, name):
     return expected
 
 
+_FORMATS = re.compile(
+    r"[hx][ .-]?26[45]|av1|vp[89]|\d{3,4}[pi]\d{0,3}|hdr10plus|bdremux|mpeg[ -]?[124]|"
+    r"xvid|divx|dvd[ .-]?rip|(?:e[ .-]?)?ac[ .-]?3|ddp?|dolby[ .-]?digital|"
+    r"dts|atmos|aac|opus|pcm|mp3|vorbis"
+)
+
+
 def _release_tag(suffix):
-    """Only the next tag counts, so Part.2.1080p remains a literal title."""
-    text = re.sub(r"[._\s\[\]()-]+", " ", suffix).strip()
-    word = text.partition(" ")[0]
-    return (
-        layout._TECH.match(text)
-        or any(pattern.match(text) for pattern, _ in layout._LABELS)
-        or signals.CUT.fullmatch(word)
-        or re.match(
-            r"(?:[hx] ?26[45]|av1|vp9|\d{3,4}[pi]\d{0,3}|dts|atmos|hdr10plus|bdremux)(?: |$)", text
-        )
-        or companions._labels(word)
-    )
+    """Check complete prefixes, preserving punctuation in HR-HDTV, NC-17 and H.264."""
+    text = suffix.lstrip("([ ")
+    for end in re.finditer(r"[._\s\[\]()-]|$", text):
+        tag = text[: end.start()]
+        codec = re.sub(r"\d\.\d(?:\.\d)?$", "", tag)
+        if (
+            layout._TECH.fullmatch(tag)
+            or any(pattern.fullmatch(tag) for pattern, _ in layout._LABELS)
+            or signals.CUT.fullmatch(tag)
+            or codec in quality._LOSSLESS
+            or _FORMATS.fullmatch(codec)
+            or companions._labels(tag)
+        ):
+            return True
+    return False
 
 
 def _temporary(path, *, file=True):

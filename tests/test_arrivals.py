@@ -131,6 +131,11 @@ class ArrivalTests(unittest.TestCase):
             "temp.DV",
             "download.DolbyVision",
             "partial.1080p-WEB-DL",
+            "partial.HR-HDTV",
+            "partial.NC-17",
+            "partial.AC3",
+            "partial.EAC3",
+            "partial.FLAC",
         )
         for number, marker in enumerate(marks):
             for original, good in ((MOVIE, TV), (TV, MOVIE)):

@@ -153,6 +153,24 @@ class ArrivalGroupsTest(unittest.TestCase):
 
     def test_embedded_download_markers_and_literal_titles_are_distinct(self):
         held = (
+            "partial.HR-HDTV",
+            "part.NC-17",
+            "download.AC3",
+            "temp.EAC3",
+            "partial.FLAC",
+            "part.DDP",
+            "incomplete.TrueHD7.1",
+            "partial.Opus",
+            "partial.MPEG2",
+            "partial.XviD",
+            "partial.DVD-Rip",
+            "partial.Dolby.Digital",
+            "partial.E-AC-3",
+            "temp.AC-3",
+            "download.ALAC",
+            "temp.PCM",
+            "partial.MLP",
+            "part.WavPack",
             "download.HDR10",
             "temp.DV",
             "download.DolbyVision",
@@ -205,6 +223,12 @@ class ArrivalGroupsTest(unittest.TestCase):
             "Part.I.DV",
             "Incomplete.Story.720p",
             "Temp.HDR10Preview",
+            "Partial.NC-17Preview",
+            "Partial.OpusGuide",
+            "Incomplete.Flack",
+            "Partial.Digital",
+            "Temp.MPEG2Story",
+            "Part.2.0",
         )
         for i, label in enumerate(held + titles):
             file = f"Test.S01E02.{label}.mkv"
