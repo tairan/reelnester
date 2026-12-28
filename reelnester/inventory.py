@@ -48,7 +48,7 @@ class Source:
         object.__setattr__(self, "journal", str(self.journal) if self.journal else "")
 
 
-def _metadata(data):
+def _metadata(data, *, audit=False):
     """Read fields on the NFO's root, never actors or other nested IDs."""
     from xml.etree import ElementTree
 
@@ -59,6 +59,15 @@ def _metadata(data):
     if node.tag not in ("movie", "tvshow", "season", "episodedetails"):
         return {"error": "unsupported_nfo"}
     result = {"type": node.tag}
+    if audit and node.tag == "season":
+        # Retain every direct season claim only for audit. Persisted scans and
+        # historical verification must retain the original metadata shape.
+        for key in ("title", "originaltitle", "showtitle", "season", "seasonnumber"):
+            fields = {(n.text or "").strip()[:512] for n in node.findall(key)}
+            if key not in ("season", "seasonnumber"):
+                fields.discard("")
+            if fields:
+                result.setdefault("claims", {})[key] = sorted(fields)
     for key in ("title", "originaltitle", "showtitle", "year", "season", "episode", "runtime"):
         if node.tag == "episodedetails" and key in ("season", "episode"):
             values = {(text or "").strip() for text in (child.text for child in node.findall(key))}
@@ -187,7 +196,11 @@ def _native(root, journal=None, *, archive_roots=()):
                     else:
                         try:
                             with open(f.path, "rb") as nfo:
-                                row["nfo"] = _metadata(nfo.read(1048576))
+                                data = nfo.read(1048576)
+                                if archive_roots and f.name.casefold() == "season.nfo":
+                                    row["nfo"] = _metadata(data, audit=True)
+                                else:
+                                    row["nfo"] = _metadata(data)
                         except PermissionError:
                             if not archive_roots:
                                 raise

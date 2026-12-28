@@ -7,12 +7,13 @@ from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path, PurePosixPath
 
-from . import audit_identity, audit_media, companions, discs, inventory, repository
+from . import audit_identity, audit_media, companions, discs, inventory, layout, repository
 from .audit_types import INCOMPLETE, advice, finding
+from .catalog import title_key
 from .io import write, write_text
 from .pipeline import release_orders
 from .providers import Store
-from .signals import TYPES, VIDEO, extract
+from .signals import TYPES, VIDEO, code, extract
 from .tree import digest, parent, path_key, require
 
 
@@ -57,12 +58,34 @@ def _ordinary(rows):
     }
 
 
+_BONUS = discs._BONUS.keys() | {"featurette"}
 _QUALITY = r"(?:720p|1080p|2160p)"
-_VERSION = re.compile(rf"(?i)(?:[ ._-]+{_QUALITY}|[ ._-]*\[{_QUALITY}\])$")
+_VERSION = re.compile(rf"(?i)(?:[ ._-]+{_QUALITY}|[ ._-]*\[({_QUALITY}(?: [^][\n]+)?)\])$")
+
+
+def _variant(stem):
+    match = _VERSION.search(stem)
+    # Never strip a named cut or custom edition to claim a possible match.
+    if match and (not match[1] or not layout._read_labels([match[1]])):
+        return stem[: match.start()]
+    return stem
 
 
 def _bonus(path):
-    return any(part.casefold() in discs._BONUS for part in path.split("/")[2:-1])
+    parts = path.split("/")
+    if any(part.casefold() in _BONUS for part in parts[2:-1]):
+        return True
+    item = PurePosixPath(path)
+    if len(parts) < 3 or item.suffix.casefold() not in VIDEO - {".iso"}:
+        return False
+    stem = path_key(item.stem)
+    if re.split(r"[._ -]+", stem)[-1] not in _BONUS:
+        return False
+    title = re.sub(r" [(][0-9]{4}[)]$", "", parts[1])
+    names = {title_key(parts[1]), title_key(title)} - {""}
+    if title_key(stem) in names:
+        return False
+    return discs._bonus_prefix(stem) in names or code(stem)[1] is not None
 
 
 def _layout(rows, paths, all_rows):
@@ -75,7 +98,7 @@ def _layout(rows, paths, all_rows):
         item = PurePosixPath(p)
         stems[parent(p)].add(path_key(item.stem))
         # Alternative stems may prevent a false orphan warning, never establish ownership.
-        variants = {path_key(item.stem), path_key(_VERSION.sub("", item.stem))} - {""}
+        variants = {path_key(item.stem), path_key(_variant(item.stem))} - {""}
         possible[item.parent].update(variants)
         if len(item.parent.parts) >= 3 and re.fullmatch(_QUALITY, item.parent.name, re.I):
             possible[item.parent.parent].update(variants)

@@ -153,6 +153,15 @@ class ArchiveAudit(unittest.TestCase):
             "Show.S01E08.720p.mkv",
             "Show.S01E08.zh.idx",
             "Show.S01E08.zh.sub",
+            "Show.S01E09 [1080p HDR].mkv",
+            "Show.S01E09.en.srt",
+            "Show.S01E10 [2160p DV HDR10].mkv",
+            "Show.S01E10.zh.srt",
+            "Show.S01E10 [720p].srt",
+            "Show.S01E11 [1080p Director Cut].mkv",
+            "Show.S01E11.zh.ass",
+            "Show.S01E12 [2160p Edition=custom].mkv",
+            "Show.S01E12.en.srt",
         ):
             self.add(FIRST + "/" + name)
         self.add(SECOND + "/Show.S01E04.mkv")
@@ -169,6 +178,9 @@ class ArchiveAudit(unittest.TestCase):
                     "Show.S01E04.zh.srt",
                     "Show.S01E05.en.ass",
                     "Show.S01E06.720p.en.srt",
+                    "Show.S01E10 [720p].srt",
+                    "Show.S01E11.zh.ass",
+                    "Show.S01E12.en.srt",
                 )
             ],
         )
@@ -177,9 +189,12 @@ class ArchiveAudit(unittest.TestCase):
         _seed(self.state / "cache")
         extras = [
             MINT + "/" + folder + "/01.mkv"
-            for folder in ("Trailers", "Bonus", "花絮", "预告片", "Extras/Bloopers")
+            for folder in ("Trailers", "Bonus", "花絮", "预告片", "Featurette", "Extras/Bloopers")
         ]
         extras.append(SHOW + "/Extras/Season 01/01.mkv")
+        extras.extend(
+            MINT + "/Mint Field (2020)-" + name + ".mkv" for name in ("花絮", "预告片", "Bonus")
+        )
         main = MINT + "/Mint Field (2020).mkv"
         for name in [*extras, main]:
             self.add(name, b"synthetic")
@@ -193,6 +208,71 @@ class ArchiveAudit(unittest.TestCase):
             [(main, "suspected_truncation"), *((p, "identity_unknown") for p in extras)],
         )
         self.assertTrue(all(report["checks"][p]["headers"] == info for p in extras))
+
+    def test_bonus_suffix_requires_a_matching_title_or_episode(self):
+        for p in (
+            "Movies/Bonus/Bonus.mkv",
+            "Movies/The Bonus (2020)/The.Bonus.mkv",
+            "Movies/Dawn Spot (2020)/The.Bonus.mkv",
+            "Movies/The Bonus (2020)/The.Bonus.2020.mkv",
+            "TV Shows/Bonus/Season 01/Bonus.S01E01.mkv",
+        ):
+            with self.subTest(p):
+                self.assertFalse(audit._bonus(p))
+        for p in (
+            "Movies/Dawn Spot (2020)/Dawn Spot (2020)-花絮.mkv",
+            "Movies/Dawn Spot (2020)/Dawn.Spot.2020.Bonus.mkv",
+            "Movies/Dawn Spot (2020)/Dawn.Spot-预告片.mkv",
+            "TV Shows/Bonus/Season 01/Bonus.S01E01-花絮.mkv",
+        ):
+            with self.subTest(p):
+                self.assertTrue(audit._bonus(p))
+
+    def test_episode_extras_do_not_fill_a_slot(self):
+        _seed(self.state / "cache")
+        path = FIRST + "/Opal Orchard (2020) - S01E01"
+        for suffix in ("-花絮", "-预告片", "-Bonus", "-featurette"):
+            self.add(path + suffix + ".mkv")
+        report = audit.run(self.settings, as_of=AS_OF)
+        self.assertEqual(
+            [i["episode"] for i in report["findings"] if i["code"] == "missing_episode"],
+            [1, 2, 3],
+        )
+
+    def test_season_nfo_reads_all_direct_fields_only_for_the_audit(self):
+        _seed(self.state / "cache")
+        (self.root / SECOND).mkdir(parents=True)
+        for raw in (
+            "<seasonnumber>2</seasonnumber>",
+            "<season>1</season><season>2</season>",
+            "<title>Season 1</title><title>Season 2</title>",
+            "<season>1</season><seasonnumber>2</seasonnumber>",
+            "<seasonnumber>1</seasonnumber><seasonnumber>2</seasonnumber>",
+        ):
+            with self.subTest(raw=raw):
+                self.add(FIRST + "/season.nfo", ("<season>" + raw + "</season>").encode())
+                report = audit.run(self.settings, as_of=AS_OF)
+                self.assertNotIn("missing_episode", report["counts"])
+                self.assertIn("season_unknown", report["counts"])
+        for invalid in ("invalid", "-1", "", "1-2"):
+            self.add(
+                FIRST + "/season.nfo",
+                f"<season><seasonnumber>{invalid}</seasonnumber></season>".encode(),
+            )
+            report = audit.run(self.settings, as_of=AS_OF)
+            self.assertEqual(
+                [f["season"] for f in report["findings"] if f["code"] == "missing_episode"], [2, 2]
+            )
+        self.add(
+            FIRST + "/season.nfo",
+            b"<season><season>1</season><seasonnumber>01</seasonnumber><season>S01</season></season>",
+        )
+        self.assertEqual(audit.run(self.settings, as_of=AS_OF)["counts"]["missing_episode"], 5)
+        data = b"<season><seasonnumber>1</seasonnumber><trailer><season>2</season></trailer></season>"
+        self.add(FIRST + "/season.nfo", data)
+        self.assertEqual(inventory._metadata(data), {"type": "season"})
+        report = audit.run(self.settings, as_of=AS_OF)
+        self.assertEqual(report["counts"]["missing_episode"], 5)
 
     def test_an_unchecked_disc_is_not_an_empty_season(self):
         _seed(self.state / "cache")

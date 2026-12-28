@@ -207,19 +207,28 @@ def _conflicting_seasons(folder, meta, season, work):
     numbers = _folders(folder.split("/")[2:]) | {season}
     if not meta:
         return numbers if len(numbers) > 1 else None
+
+    def values(field):
+        return meta.get("claims", {}).get(field, [meta[field]] if field in meta else ())
+
     for field in ("title", "originaltitle"):
-        if (n := _heading(meta.get(field, ""))) is not None:
-            numbers.add(n)
-    if type(meta.get("season")) is int:
-        numbers.add(meta["season"])
+        for value in values(field):
+            if (n := _heading(value)) is not None:
+                numbers.add(n)
+    invalid = False
+    for field in ("season", "seasonnumber"):
+        for value in values(field):
+            if match := re.fullmatch(r"[Ss]?([0-9]{1,9})", str(value)):
+                numbers.add(int(match[1]))
+            else:
+                invalid = True
     if (
         len(numbers) > 1
+        or invalid
         or meta.get("type") != "season"
         or meta.get("error")
         or meta.get("conflicts")
-        or meta.get("season", season) != season
-        or meta.get("showtitle")
-        and title_key(meta["showtitle"]) not in work_titles(work)
+        or any(title_key(t) not in work_titles(work) for t in values("showtitle"))
     ):
         return numbers
 
