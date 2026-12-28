@@ -57,6 +57,8 @@ apply      worker journal → staged moves → full audit → explicit baseline
 
 ## 扩展方式
 
+- 第三方使用[离线交换接口](interfaces.md)。`snapshots` 只读校验原清单或已发布预览，`interfaces` 导出逐项报告。`plugins` 仅交换选定对象的 JSON，`extension_policy` 调用策略试算。插件响应不能写入原生计划、校正、缓存或日志。
+- 以下模块是仓库内部的开发入口，升级时可以变更。
 - 新增片名写法时从 `signals` 及解析反例开始，验证同形异义、无季集和前后矛盾三种情况。
 - 替换检索服务时实现 `search`、`detail`、`find`、`season`、`web` 及 `prefetch` 所需的接口。用 `tests/test_resolve.py` 中的内存实现验证候选，不让规则依赖网络。
 - 调整命名时修改 `layout`，用 `test_planner`、`test_companions`、`test_projection` 覆盖同一集的多个版本、字幕归属与大小写重名。

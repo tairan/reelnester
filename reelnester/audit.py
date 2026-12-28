@@ -1,9 +1,7 @@
 """Offline archive audit, independent of planning, execution and baseline promotion."""
 
 import re
-import sqlite3
 from collections import Counter, defaultdict
-from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -22,11 +20,7 @@ def _prior(settings, data):
     sid = settings.baseline_scan
     if not sid:
         return {}
-    path = (settings.state / "catalog.sqlite").resolve()
-    for suffix in ("-wal", "-journal"):
-        log = path.with_name(path.name + suffix)
-        require(not log.exists() or not log.stat().st_size, "catalog has pending changes")
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+    with repository.readonly_catalog(settings.state) as db:
         old = inventory.load(db, sid)
         require(old["baseline_fingerprint"] == data["fingerprint"], "baseline source mismatch")
         plan = repository.baseline_plan(db, sid)

@@ -219,15 +219,47 @@ def parser():
     copy.add_argument("--config", type=Path, required=True)
     copy.add_argument("--plan-id", required=True, help="full verified preview ID")
     copy.add_argument("--path", required=True, help="exact relative path of the original SRT")
+    contract = commands.add_parser(
+        "contract", help="show stable interfaces or one JSON Schema", allow_abbrev=False
+    )
+    contract.add_argument("--schema", choices=("snapshot", "report", "request", "response", "result"))
+    snapshot = commands.add_parser(
+        "snapshot", help="read or migrate an inventory to private JSON", allow_abbrev=False
+    )
+    snapshot.add_argument("--input", type=Path, required=True, help="index.json or a portable snapshot")
+    report = commands.add_parser(
+        "report", help="export published decisions without live access", allow_abbrev=False
+    )
+    report.add_argument("--state", type=Path, required=True)
+    plugin = commands.add_parser(
+        "plugin", help="request or check offline proposals, never run plugin code", allow_abbrev=False
+    )
+    plugin.add_argument("role", choices=("metadata", "policy", "storage"))
+    source = plugin.add_mutually_exclusive_group(required=True)
+    source.add_argument("--state", type=Path, help="local preview directory")
+    source.add_argument("--snapshot", type=Path, help="inventory for storage checks only")
+    scope = plugin.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--source", action="append", help="selected relative file (repeatable)")
+    scope.add_argument(
+        "--work", action="append", help="selected movie/ID or tv/ID for policy (repeatable)"
+    )
+    plugin.add_argument(
+        "--response", type=Path, action="append", help="check local plugin response (repeatable)"
+    )
     return app
 
 
 def main(argv=None):
     args = vars(parser().parse_args(argv))
     command = args.pop("command")
+    wire = command in {"contract", "snapshot", "report", "plugin"}
     try:
         if command == "demo":
             result = run("all", prepare(args["state"]))
+        elif wire:
+            from . import interfaces
+
+            result = interfaces.command(command, **args)
         elif command == "batch-review":
             from . import batch_review
 
@@ -299,6 +331,12 @@ def main(argv=None):
             options = {k: args.pop(k) for k in ("online", "live", "scan_id", "evidence_id") if k in args}
             settings = configure(args.pop("config"), **args)
             result = run(command, settings, **options)
+        text = json.dumps(result, ensure_ascii=False, indent=2)
+        if wire and hasattr(sys.stdout, "buffer"):
+            # The v1 wire format is UTF-8 even when the terminal uses a different codec.
+            sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+        else:
+            print(text)
     except (
         OSError,
         ValueError,
@@ -309,7 +347,6 @@ def main(argv=None):
     ) as exc:
         print(f"reelnester: {exc}", file=sys.stderr)
         return 2
-    print(json.dumps(result, ensure_ascii=False, indent=2))
     if not result.get("ok", True) or not result.get("verification", {}).get("ok", True):
         return 1
     return 0

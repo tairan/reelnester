@@ -3,10 +3,31 @@
 import json
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from pathlib import Path
 
 from . import inventory
+from .io import check_database
 from .tree import digest, require
+
+IDENTITY_POLICY = "episode-orders-1"
+
+
+def check_schema(record, kind):
+    require(
+        isinstance(record, dict) and type(record.get("schema")) is int and record["schema"] == 1,
+        f"unsupported {kind} schema",
+    )
+
+
+def check_evidence_version(bundle, *, persisted=True):
+    # In-memory planning inputs may omit the envelope. Every saved acquisition has a schema.
+    if persisted or "schema" in bundle:
+        check_schema(bundle, "evidence")
+    require(
+        bundle.get("identity_policy", IDENTITY_POLICY) == IDENTITY_POLICY,
+        "unknown identity policy, use the original version or regenerate preview",
+    )
 
 
 def _json(obj):
@@ -36,19 +57,36 @@ CREATE TABLE IF NOT EXISTS applied_baselines(
 """
 
 
+def _check_catalog_version(db):
+    require(db.execute("PRAGMA user_version").fetchone()[0] == 0, "unsupported catalog version")
+
+
+@contextmanager
+def readonly_catalog(state: Path):
+    """Read a settled native catalog without creating tables, journals or a new database."""
+    path = state / "catalog.sqlite"
+    check_database(path, "catalog")
+    require(path.is_file(), "missing catalog, run scan first")
+    for suffix in ("-journal", "-wal"):
+        log = path.with_name(path.name + suffix)
+        require(not log.exists() or not log.stat().st_size, "catalog busy")
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        _check_catalog_version(db)
+        yield db
+
+
 @contextmanager
 def catalog_db(path):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=20)
-    try:
+    with closing(sqlite3.connect(path, timeout=20)) as db:
+        _check_catalog_version(db)
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript(_SCHEMA)
         yield db
-    finally:
-        db.close()
 
 
 def freeze(db, bundle):
+    check_evidence_version(bundle)
     eid = digest(bundle)
     with db:
         result = db.execute(
@@ -86,6 +124,7 @@ def evidence(db, scan_id, evidence_id=None):
     eid, raw = record
     bundle = json.loads(raw)
     require(digest(bundle) == eid and bundle["scan_id"] == scan_id, "damaged evidence")
+    check_evidence_version(bundle)
     stored = db.execute(
         "SELECT request,cache_name,error FROM provider_queries WHERE evidence_id=? ORDER BY request",
         (eid,),
@@ -115,6 +154,7 @@ def _decisions(plan):
 
 
 def save_plan(db, plan):
+    check_schema(plan, "plan")
     pid = plan["plan_id"]
     header = {k: v for k, v in plan.items() if k != "entries"}
     with db:
@@ -133,6 +173,7 @@ def load_plan(db, pid):
     ).fetchone()
     require(record, "unknown plan")
     plan = json.loads(record[0])
+    check_schema(plan, "plan")
     plan["entries"] = {
         p: json.loads(v)
         for p, v in db.execute(

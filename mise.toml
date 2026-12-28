@@ -66,6 +66,22 @@ run = "python -m reelnester policy"
 description = "Backtest one TV alias learned from reviewed episodes"
 run = "python -m reelnester feedback"
 
+[tasks.contract]
+description = "Show the stable command and JSON interfaces"
+run = "python -m reelnester contract"
+
+[tasks.snapshot]
+description = "Wrap a local inventory in a private, versioned snapshot"
+run = "python -m reelnester snapshot"
+
+[tasks.report]
+description = "Read published decisions without accessing the media"
+run = "python -m reelnester report"
+
+[tasks.plugin]
+description = "Exchange offline plugin requests and responses"
+run = "python -m reelnester plugin"
+
 [tasks.scan]
 description = "Save a recursive inventory without moving media"
 run = "python -m reelnester scan"
