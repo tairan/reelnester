@@ -88,25 +88,33 @@ def _manifest(data, name):
 
 _FORMATS = re.compile(
     r"[hx][ .-]?26[45]|av1|vp[89]|\d{3,4}[pi]\d{0,3}|hdr10plus|bdremux|mpeg[ -]?[124]|"
-    r"xvid|divx|dvd[ .-]?rip|(?:e[ .-]?)?ac[ .-]?3|ddp?|dolby[ .-]?digital|"
+    r"xvid|divx|dvd[ .-]?rip"
+)
+_AUDIO = re.compile(
+    r"(?:e[ .-]?)?ac[ .-]?3|ddp?|dolby[ .-]?digital|"
     r"dts|atmos|aac|opus|pcm|mp3|vorbis"
 )
+
+
+def release_label(tag, *, intake=False):
+    """Match a whole technical label, including punctuation within a codec name."""
+    codec = re.sub(r"\d\.\d(?:\.\d)?$", "", tag) if intake else tag
+    return bool(
+        layout._TECH.fullmatch(tag)
+        or any(pattern.fullmatch(tag) for pattern, _ in layout._LABELS)
+        or signals.CUT.fullmatch(tag)
+        or codec in quality._LOSSLESS
+        or _FORMATS.fullmatch(codec)
+        or _AUDIO.fullmatch(codec)
+        or companions._labels(tag)
+    )
 
 
 def _release_tag(suffix):
     """Check complete prefixes, preserving punctuation in HR-HDTV, NC-17 and H.264."""
     text = suffix.lstrip("([ ")
     for end in re.finditer(r"[._\s\[\]()-]|$", text):
-        tag = text[: end.start()]
-        codec = re.sub(r"\d\.\d(?:\.\d)?$", "", tag)
-        if (
-            layout._TECH.fullmatch(tag)
-            or any(pattern.fullmatch(tag) for pattern, _ in layout._LABELS)
-            or signals.CUT.fullmatch(tag)
-            or codec in quality._LOSSLESS
-            or _FORMATS.fullmatch(codec)
-            or companions._labels(tag)
-        ):
+        if release_label(text[: end.start()], intake=True):
             return True
     return False
 

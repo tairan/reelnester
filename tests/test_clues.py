@@ -143,6 +143,12 @@ class Workflow(unittest.TestCase):
             "_Incoming/Bonus.Round",
             "_Incoming/Bonus.S01E01",
             "_Incoming/Bonus (2020)/Bonus.1080p",
+            "_Incoming/Bonus (2020)/Bonus.1080p.WEB-DL",
+            "_Incoming/Bonus (2020)/Bonus.2020.BluRay.DTS",
+            "Movies/Extra/Extra.2021.1080p.WEB-DL",
+            "TV Shows/Bonus/Season 01/Bonus.S01E01.2160p.H.265",
+            "_Incoming/Bonus.Round.1080p.WEB-DL/Gamma",
+            "_Incoming/Extra.Time.1080p/Delta",
             "_Incoming/Film [1080p Edition=Bonus]",
             "Movies/Bonus/Bonus",
             "Movies/Bonus/Bonus (2021)",
@@ -152,11 +158,52 @@ class Workflow(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(clues._supplement(path + ".mkv"))
 
+    def test_audio_channel_labels_require_an_audio_codec(self):
+        for tag in (
+            "AAC.2.0",
+            "AAC2.0",
+            "AAC.5.1",
+            "AC3.5.1",
+            "DTS.5.1",
+            "DTS-HD.MA",
+            "DTS-HD.MA.5.1",
+            "TrueHD7.1",
+            "BluRay.x264.DTS-HD.MA.5.1",
+        ):
+            with self.subTest(tag=tag):
+                self.assertFalse(clues._supplement(f"_Incoming/Bonus (2020)/Bonus.1080p.{tag}.mkv"))
+                self.assertTrue(clues._supplement(f"_Incoming/Extras.1080p.{tag}/Film.mkv"))
+        for tail in (
+            "5.1",
+            "WEB-DL.5.1",
+            "x2655.1",
+            "AAC.2.0.Extra",
+            "DTS-HD.MA.Outtakes",
+            "ReleaseTeam",
+        ):
+            with self.subTest(tail=tail):
+                self.assertTrue(clues._supplement(f"_Incoming/Bonus (2020)/Bonus.1080p.{tail}.mkv"))
+
     def test_nested_and_loose_supplements_are_rejected_before_reading(self):
         files = [
             "Unknown/样片/D1",
             "Unknown/Extras/Leaf/E1",
             "Unknown/Extras.1080p/Leaf/E2",
+            "Box/Extras.1080p.WEB-DL/Disc/Loose",
+            "Box/Extras[1080p HDR]/Disc/Loose",
+            "Box/样片.1080p.WEB-DL/Disc/Loose",
+            "Box/花絮.2160p.BluRay/Disc/Loose",
+            "Box/预告片.WEB-DL/Disc/Loose",
+            "Box/Bonus.1080p.WEB-DL/Disc/Loose",
+            "Bonus (2020)/Bonus.1080p.WEB-DL-花絮",
+            "Bonus (2020)/Bonus.1080p.Bonus",
+            "Bonus (2020)/Bonus.1080p.WEB-DL.Outtakes",
+            "Bonus (2020)/Extras.1080p.WEB-DL/Bonus.1080p.WEB-DL",
+            "Bonus (2020)/Bonus.2021.1080p.WEB-DL",
+            "Bonus (2020)/Bonus.2020.1080p.WEB-DL.未标注",
+            "Bonus (2020)/Bonus.S01E01.1080p.WEB-DL.未标注",
+            "Bonus (2020)/Bonus.2020.ReleaseTeam",
+            "Bonus (2020)/Bonus.S01E01.ReleaseTeam",
             "Unknown/样片 [1080p HDR]/Leaf/D2",
             "Unknown/Sample/Leaf/F1",
             "Unknown/Unknown-featurette",

@@ -16,6 +16,7 @@ from . import (
     execution,
     filematch,
     layout,
+    quality,
     signals,
     subtitle_media,
 )
@@ -24,6 +25,10 @@ from .io import read, write, write_text
 from .tree import digest, path_key, require
 
 _POLICY = "clues-v2"
+_AUDIO = re.compile(
+    rf"(?:{arrival_groups._AUDIO.pattern}|{'|'.join(sorted(quality._LOSSLESS))}|"
+    r"dts[ ._-]?hd(?:[ ._-]?ma)?)(?:[ ._-]?\d\.\d(?:\.\d)?)?"
+)
 
 
 def _temporary(path):
@@ -34,34 +39,65 @@ def _temporary(path):
     )
 
 
+def _release_stem(value):
+    """Remove only complete trailing labels, keeping unknown words and bonus markers."""
+    text = path_key(value)
+    while True:
+        for sep in re.finditer(r"[._\s\[(-]+", text):
+            label = text[sep.end() :].rstrip("])")
+            if sep.start() and (arrival_groups.release_label(label) or _AUDIO.fullmatch(label)):
+                text = text[: sep.start()]
+                break
+        else:
+            return text
+
+
+def _work_name(label):
+    match = re.search(r"[ ._-]+\(?((?:19|20)\d{2})\)?$", label)
+    return (title_key(label[: match.start()]), match[1]) if match else (title_key(label), "")
+
+
 def _supplement(path):
     """Apply the archive exclusions to loose intake files and nested release folders."""
     item = Path(path)
     folders = item.parts[:-1]
     if audit._bonus(path) or discs._STRUCTURE.intersection(map(path_key, folders)):
         return True
-    stem = audit._variant(path_key(item.stem))
-    title = stem[: signals.code(stem)[2]].rstrip(" ._-")
-    title = title_key(re.sub(r"[ ._-]+\(?(?:19|20)\d{2}\)?$", "", title))
+    stem = _release_stem(item.stem)
+    title, year = _work_name(stem[: signals.code(stem)[2]].rstrip(" ._-"))
+    names = set()
     for i, folder in enumerate(folders):
         label = path_key(folder)
+        name, folder_year = _work_name(label)
+        names.add(name)
+        if name == title and name in {"extra", "bonus"} and year and folder_year and year != folder_year:
+            return True
         # A work at the standard library depth can itself be called "Bonus".
         if i == 1 and folders[0] in signals.TYPES and label == title and label in {"extra", "bonus"}:
             continue
-        if audit._variant(label) in audit._BONUS:
+        role, *tail = re.split(r"[._\s\[(-]+", label, maxsplit=1)
+        if role in audit._BONUS and (not tail or arrival_groups._release_tag(tail[0])):
             return True
     # Keep ordinary words in "Extra Time" and "The Bonus". The caller's
     # candidate catalogue is never evidence that a supplement is the feature.
-    names = {title_key(re.sub(r" \([0-9]{4}\)$", "", f)) for f in folders}
     if title_key(stem) in names:
         return False
     for match in re.finditer(r"(^|[._ -]+)([^._ -]+)", stem):
         if match[2] not in audit._BONUS:
             continue
         tail = stem[match.end() :].lstrip("._ -")
+        # A remaining release prefix after an optional year or episode means
+        # that the rest of the suffix was not a complete sequence of labels.
+        tail, dated = re.subn(r"^\(?(?:19|20)\d{2}\)?[._ -]+", "", tail)
+        if episode := signals.SE.match(tail) or signals.EO.match(tail):
+            tail = tail[episode.end() :].lstrip("._ -")
+            if not tail:
+                continue
+        if not match.start() and match[2] in names and (dated or episode):
+            return True
         if tail and not arrival_groups._release_tag(tail):
             continue
-        prefix = audit._variant(stem[: match.start()])
+        prefix = _release_stem(stem[: match.start()])
         return (
             not prefix
             or match[2] not in {"extra", "bonus"}
