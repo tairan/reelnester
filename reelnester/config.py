@@ -14,6 +14,7 @@ _OUTPUTS = (
     "audit",
     "subtitle-copies",
     "metadata",
+    "policy",
     "projected",
     "repeat",
     "cache",

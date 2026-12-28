@@ -63,6 +63,7 @@ def apply_choices(rows, entries, selections, discs, disc_dirs, choices):
         for key in ("winner", "media", "related"):
             entry.pop(key, None)
         if info := entry.get("disc"):
+            entry.pop("policy_original", None)
             info.pop("target_root", None)
             info.pop("work", None)
             info["reason"] = "原盘整组暂缓，原位复核"

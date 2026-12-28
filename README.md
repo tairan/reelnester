@@ -60,6 +60,7 @@ mise run preview -- --config ./library.toml --online
 | [大规模目录对账](docs/index.md) | `mise run index -- --config ./library.toml`，加 `--changes` 查看最近一批差异 |
 | [预览已到齐的新文件](docs/arrivals.md) | `mise run arrivals -- --config ./intake.toml --policy ./arrivals.toml` |
 | [选择播放器命名模板、验收后刷新](docs/players.md) | `mise run refresh -- --help`，默认只预览 |
+| [按作品回测选版和命名规则](docs/policy.md) | `mise run policy -- --config library.toml --rules rules.toml`，打开返回的离线对比页 |
 | 分步准备清单 | `mise run scan`、`mise run fetch`、`mise run dry-run`、`mise run verify` |
 | [审计已有归档](docs/audit.md) | `mise run audit -- --config ./library.toml`，打开状态目录中的 `audit/review.txt` |
 | [预览 NFO 和海报补全](docs/metadata.md) | `mise run metadata -- --config ./library.toml --targets ./targets.json`，按输出的路径查看离线预览 |

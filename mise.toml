@@ -58,6 +58,10 @@ run = "python -m reelnester refresh"
 description = "Build an offline group comparison or replan exported decisions"
 run = "python -m reelnester batch-review"
 
+[tasks.policy]
+description = "Backtest scoped quality and naming preferences on frozen plans"
+run = "python -m reelnester policy"
+
 [tasks.scan]
 description = "Save a recursive inventory without moving media"
 run = "python -m reelnester scan"

@@ -5,10 +5,12 @@ from pathlib import PurePosixPath as Path
 
 from . import disc_layout
 from .batch_decisions import apply_choices
+from .catalog import work_key
 from .companions import _PAIR, complete_pairs, release_folder, resolve_companions, subtitle_sources
 from .discs import discover
 from .layout import component, incomplete_members, preserves_edition, videos
 from .naming import check_naming
+from .policy_rules import applies, naming_for
 from .projection import validate
 from .quality import DUPLICATES
 from .review import checklist
@@ -152,17 +154,26 @@ def _assemble(rows, signals, decisions, catalog, quality, discs, subtitles, nami
         naming=naming,
     )
     bad = _conflicts(rows, proposals)
-    if naming:
+    rules = (quality or {}).get("rules")
+    denied = set()
+    if naming or rules:
         invalid = {
             p
             for p, item in proposals.items()
-            if item["status"] == "move" and not preserves_edition(p, item, naming)
+            if item["status"] == "move"
+            and (
+                preset := naming_for(naming, rules, work_key(item["media"]["kind"], item["media"]["id"]))
+            )
+            and not preserves_edition(p, item, preset)
         }
         invalid.update(_withdraw(selections, invalid))
         held.update(dict.fromkeys(invalid & decisions.keys(), "命名模板无法完整保留版本或剪辑"))
         bad.update(invalid)
     bad.update(_withdraw(selections, bad))
     for p in bad:
+        media = proposals[p]["media"]
+        if applies(rules, work_key(media["kind"], media["id"])):
+            denied.add(p)
         if p in decisions:
             held.setdefault(p, "文件目标或上级路径冲突")
         del proposals[p]
@@ -183,6 +194,11 @@ def _assemble(rows, signals, decisions, catalog, quality, discs, subtitles, nami
             entries[p] = _protected(p, row)
     attachments, owners = _attachments(rows, entries, proposals, excluded, sources, blocks)
     rejected = {owner for p, owner in owners.items() if p not in attachments}
+    if rules:
+        for owner in rejected:
+            item = entries.get(owner, {}).get("media")
+            if item and applies(rules, work_key(item["kind"], item["id"])):
+                denied.add(owner)
     withdrawn = _withdraw(selections, rejected)
     if withdrawn:
         reason = "版本附件目标或上级路径冲突"
@@ -234,6 +250,8 @@ def _assemble(rows, signals, decisions, catalog, quality, discs, subtitles, nami
             occupied.add(path_key(f"{AREA}/{prefix}"))
             e["target"] = f"{AREA}/{prefix}/" + e["target"][len(AREA) + 1 :]
             e["evidence"].append("复核区同名，按来源路径区分")
+    for p in denied:
+        entries[p]["policy_block"] = "版本、附件或命名模板与目标路径冲突"
     return entries, selections
 
 
@@ -254,12 +272,19 @@ def plan_library(
     naming="",
     choices=None,
     batch_review=None,
+    policy=None,
+    policy_holds=None,
 ):
     check_naming(naming)
     rows = index["rows"]
     groups = discover(rows)
     discs = {p for group in groups for p in group.members.keys() | group.guarded}
-    entries, selections = _assemble(rows, signals, decisions, catalog, quality, discs, subtitles, naming)
+    rules = policy["rules"] if policy else None
+    if rules:
+        quality = dict(quality, rules=rules)
+    entries, selections = _assemble(
+        rows, signals, decisions, catalog, quality, discs | set(policy_holds or ()), subtitles, naming
+    )
     # A held release must not lose its folder-bound numbering on the next scan.
     if orders:
         folders = {o["folder"] for o in orders}
@@ -267,7 +292,23 @@ def plan_library(
             if entry["status"] == "review" and release_folder(p) in folders and entry["target"] != p:
                 entry["target"] = p
                 entry["evidence"].append("保留发行目录，原位核对顺序与附件")
-    disc_dirs = disc_layout.place(groups, rows, entries, catalog, works or {}, corrections or {})
+    if policy_holds or (rules and rules["preference"] == "original"):
+        from . import disc_preference
+
+        disc_dirs = disc_preference.place(
+            groups,
+            rows,
+            entries,
+            catalog,
+            works or {},
+            corrections or {},
+            selections,
+            rules,
+            holds=policy_holds,
+            decisions=decisions,
+        )
+    else:
+        disc_dirs = disc_layout.place(groups, rows, entries, catalog, works or {}, corrections or {})
     if choices:
         apply_choices(rows, entries, selections, groups, disc_dirs, choices)
     new_dirs = {
@@ -319,6 +360,8 @@ def plan_library(
         plan["subtitles"] = subtitles
     if batch_review:
         plan["batch_review"] = batch_review
+    if policy:
+        plan["policy"] = policy
     validate(index, plan)
     plan["plan_id"] = digest(plan)
     return plan, dict(plan_id=plan["plan_id"], items=review)
