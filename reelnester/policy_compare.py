@@ -3,7 +3,7 @@
 import json
 import re
 
-from . import layout, policy_rules
+from . import disc_layout, layout, policy_rules
 from .catalog import Catalog, work_key
 from .discs import discover
 from .resolve import resolve
@@ -143,15 +143,19 @@ def compare(index, bundle, base, candidate, truth):
 
     for path, reason in _check_groups(index, bundle, rules):
         block("destination", path, reason)
-    if rules["preference"] == "original":
-        for disc in discover(index["rows"]):
-            anchor = entries[disc.anchor]
-            if (
-                disc.work
-                and policy_rules.applies(rules, work_key("movie", disc.work["id"]))
-                and anchor["status"] == "review"
+    for disc in discover(index["rows"]):
+        anchor = entries[disc.anchor]
+        if (
+            disc.work
+            and policy_rules.applies(rules, work_key("movie", disc.work["id"]))
+            and anchor["status"] == "review"
+        ):
+            reason = anchor.get("policy_block") or anchor["disc"]["reason"]
+            if rules["preference"] == "original" or reason in (
+                disc_layout.ROOT_MISMATCH,
+                disc_layout.ROOT_OCCUPIED,
             ):
-                block("destination", disc.anchor, anchor.get("policy_block") or anchor["disc"]["reason"])
+                block("destination", disc.anchor, reason)
     for path, old in before.items():
         new = after[path]
         entry = entries[path]

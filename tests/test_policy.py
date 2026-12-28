@@ -168,21 +168,91 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(self.trial(enable=offer["fingerprint"])["enabled"])
         self.assertEqual(self.read_plan(), self.control)
 
-    def test_occupied_standalone_disc_does_not_pass_the_original_priority_gate(self):
-        root = self.root / "_Incoming/July (2020)"
+    def add_disc(self, name, ident):
+        root = self.root / f"_Incoming/{name} (2020)"
         for part in BLURAY:
             (root / part).parent.mkdir(parents=True, exist_ok=True)
             (root / part).write_text(part)
-        (root / "movie.nfo").write_text(movie("July", 701))
+        (root / "movie.nfo").write_text(movie(name, ident))
+
+    def test_occupied_standalone_disc_blocks_each_scoped_preference(self):
+        self.add_disc("July", 701)
         (self.root / "Movies/July (2020)").mkdir(parents=True)
         self.control = self.scan()
-        self.rules.write_text('schema=1\nversion="1"\npreference="original"\nscope=["movie/701"]\n')
-        offer = self.trial()
+        self.revert(self.enable())
+        for preference in ("original", "picture", "space", "compatibility", "language"):
+            with self.subTest(preference=preference):
+                self.rules.write_text(
+                    f'schema=1\nversion="1"\npreference="{preference}"\nscope=["movie/701"]\n'
+                    + ('languages=["en"]\n' if preference == "language" else "")
+                )
+                offer = self.trial()
+                self.assertFalse(offer["ok"])
+                errors = read(Path(offer["report"]))["snapshots"][0]["blockers"]
+                self.assertTrue(any("占用" in row["reason"] for row in errors))
+                self.assertFalse(self.trial(enable=offer["fingerprint"])["enabled"])
+                self.assertEqual(self.read_plan(), self.control)
+
+    def shared_artwork(self):
+        paths = []
+        for folder, cut, art in (("X", "", "poster.jpg"), ("Y", ".Extended", "Poster.JPG")):
+            release = self.root / f"_Incoming/{folder}/Blue Observatory (2020)"
+            release.mkdir(parents=True)
+            (release / f"Blue.Observatory.2020{cut}.mkv").write_text(folder)
+            (release / art).write_text(folder)
+            paths.append((release / art).relative_to(self.root).as_posix())
+        (self.root / MOVIE).unlink()
+        return paths
+
+    def assert_artwork_blocked(self, paths, **options):
+        offer = self.trial(**options)
         self.assertFalse(offer["ok"])
-        errors = read(Path(offer["report"]))["snapshots"][0]["blockers"]
-        self.assertTrue(any("占用" in row["reason"] for row in errors))
-        self.assertFalse(self.trial(enable=offer["fingerprint"])["enabled"])
+        reports = read(Path(offer["report"]))["snapshots"]
+        if options:
+            self.assertFalse(reports[0]["blockers"])
+        blocked = {b["source"] for b in reports[-1]["blockers"] if b["code"] == "destination"}
+        self.assertTrue(set(paths) <= blocked, blocked)
+        self.assertFalse(self.trial(**options, enable=offer["fingerprint"])["enabled"])
         self.assertEqual(self.read_plan(), self.control)
+
+    def test_shared_artwork_conflict_blocks_only_its_work_in_current_or_history(self):
+        posters = self.shared_artwork()
+        self.control = self.scan()
+        self.revert(self.enable())
+        self.rule(key="movie/902")
+        self.assert_artwork_blocked(posters)
+        old = self.control["plan_id"]
+        (self.root / posters[1]).unlink()
+        self.control = self.scan()
+        self.assert_artwork_blocked(posters, history=[old])
+        active = self.enable()
+        self.assertIn("{tmdb-902}/poster.jpg", active["entries"][posters[0]]["target"])
+        self.revert(active)
+
+    def test_conflicting_artwork_cannot_be_separated_from_loose_cuts_by_original_priority(self):
+        posters = self.shared_artwork()
+        self.add_disc("Blue Observatory", 902)
+        self.control = self.scan()
+        self.rules.write_text('schema=1\nversion="1"\npreference="original"\nscope=["*"]\n')
+        self.assert_artwork_blocked(posters)
+
+    def test_competing_season_artwork_is_distinct_from_unbound_files(self):
+        season = self.root / "_Incoming/Night Ferry/Season 01"
+        season.mkdir(parents=True)
+        (self.root / TV).rename(season / Path(TV).name)
+        (self.root / SUB).unlink()
+        (season / "poster.jpg").write_text("season")
+        (self.root / "_Incoming/Box/Leaf/poster.jpg").write_text("unknown")
+        self.control = self.scan()
+        active = self.enable()
+        path = (season / "poster.jpg").relative_to(self.root).as_posix()
+        self.assertIn("Season 01/poster.jpg", active["entries"][path]["target"])
+        self.revert(active)
+        dst = self.root / active["entries"][path]["target"]
+        dst.parent.mkdir(parents=True)
+        dst.write_text("existing")
+        self.control = self.scan()
+        self.assert_artwork_blocked([path])
 
     def test_malformed_or_unbound_labels_are_refused(self):
         valid = dict(work="tv/901", season=1, episode=1, edition="")

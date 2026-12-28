@@ -44,7 +44,11 @@ def _contenders(entries, decisions, excluded, claims):
             if entry["status"] == "move":
                 roots["/".join(entry["target"].split("/")[:2])] = key
     for path, entry in entries.items():
-        if "related" not in entry or path in excluded:
+        if path in excluded:
+            continue
+        if entry.get("policy_work") in claims:
+            members[entry["policy_work"]].add(path)
+        if "related" not in entry:
             continue
         # A conventional poster or movie.nfo is bound to one verified work root.
         owner = entry["related"]

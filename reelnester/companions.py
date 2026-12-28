@@ -4,7 +4,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath
 
-from .catalog import title_key, work_titles
+from .catalog import title_key, work_key, work_titles
 from .quality import DUPLICATES
 from .signals import (
     CUT,
@@ -468,7 +468,7 @@ def _group(path, row, videos, metadata, rows, entries):
         if kind != "tv" or len(seasons[season]) != 1:
             return
         dest = next(iter(seasons[season]))
-    return f"{dest}/{path.name}", None, "标准附件名称，同一作品及目标目录，季号与范围一致"
+    return f"{dest}/{path.name}", work_key(kind, confirmed["id"])
 
 
 def propose(rows, entries):
@@ -476,8 +476,8 @@ def propose(rows, entries):
     return resolve_companions(rows, entries)[0]
 
 
-def resolve_companions(rows, entries, *, excluded=(), sources=None, blocked=()):
-    """Keep file-specific bindings even when their destinations are unsafe."""
+def resolve_companions(rows, entries, *, excluded=(), sources=None, blocked=(), shared=None):
+    """Keep verified file and optional work bindings before rejecting unsafe destinations."""
     matches, groups, metadata = defaultdict(list), defaultdict(list), defaultdict(list)
     discs = disc_members(rows)
     if sources is None:
@@ -521,7 +521,13 @@ def resolve_companions(rows, entries, *, excluded=(), sources=None, blocked=()):
             or path.suffix.lower() in _IMAGES
             and (path.stem.casefold() in _ART or re.match(r"(?i)season\d", path.stem))
         ):
-            proposal = _group(path, row, groups.get(folder), metadata.get(folder, ()), rows, entries)
+            group = _group(path, row, groups.get(folder), metadata.get(folder, ()), rows, entries)
+            if not group:
+                continue
+            target, key = group
+            if shared is not None:
+                shared[p] = key
+            proposal = target, None, "标准附件名称，同一作品及目标目录，季号与范围一致"
         else:
             proposal = _named(path, row, matches, rows, entries, sources.get(p))
         if not proposal:

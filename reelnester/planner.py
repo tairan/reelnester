@@ -128,13 +128,14 @@ def _subtitle_blocks(sources, subtitles):
     return blocked
 
 
-def _attachments(rows, entries, proposals, excluded, sources, blocked):
+def _attachments(rows, entries, proposals, excluded, sources, blocked, *, shared=None):
     attachments, owners = resolve_companions(
         rows,
         {p: e for p, e in entries.items() if e["kind"] == "file" and Path(p).suffix.lower() in VIDEO},
         excluded=excluded,
         sources=sources,
         blocked=blocked,
+        shared=shared,
     )
     conflicts = _conflicts(rows, {**proposals, **attachments})
     safe = {p: e for p, e in attachments.items() if p not in conflicts}
@@ -192,9 +193,16 @@ def _assemble(rows, signals, decisions, catalog, quality, discs, subtitles, nami
             entries[p] = _pending(p, "附件或其他资源缺少唯一关联")
         else:
             entries[p] = _protected(p, row)
-    attachments, owners = _attachments(rows, entries, proposals, excluded, sources, blocks)
+    shared = {} if rules else None
+    attachments, owners = _attachments(
+        rows, entries, proposals, excluded, sources, blocks, shared=shared
+    )
     rejected = {owner for p, owner in owners.items() if p not in attachments}
     if rules:
+        for path, key in shared.items():
+            if path not in attachments and applies(rules, key):
+                entries[path]["policy_block"] = "已确认的作品或季附件与目标路径冲突"
+                entries[path]["policy_work"] = key
         for owner in rejected:
             item = entries.get(owner, {}).get("media")
             if item and applies(rules, work_key(item["kind"], item["id"])):
