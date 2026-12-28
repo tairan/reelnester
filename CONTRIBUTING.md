@@ -31,14 +31,16 @@ To update a version, change its pin in `mise.toml`, run `mise install` (and `mis
 
 ## Build a distribution
 
-The repository pins `uv` and `ruff` in `mise.toml`. Use a fresh or empty output directory. The build needs access to the build backend on its first run. Pass `--offline` when the backend is cached.
+The repository pins `uv` and `ruff` in `mise.toml` and the build backend in `pyproject.toml`. Use a fresh or empty output directory. The build needs access to the build backend on its first run. Pass `--offline` when the backend is cached.
 
 ```sh
-mise run build -- --out-dir dist
-mise exec -- python dist/source/tools/build_release.py --offline --out-dir rebuilt
-(cd rebuilt && shasum -a 256 -c ../dist/SHA256SUMS)
+(umask 022 && mise run build -- --out-dir dist)
+(cd dist && shasum -a 256 -c SHA256SUMS)
+(umask 077 && mise run distribution-check -- --out build/distribution-check)
 ```
 
 On Linux, `sha256sum --check` can replace `shasum -a 256 -c`. Use the same Python version and build backend for the rebuild. The tool exports an allowlisted `source/` directory, normalizes the source archive, builds a wheel from that archive and checks the files, contents and digests. Checksums compare artifacts from a trusted build. They do not certify publisher identity.
 
-Before sharing, inspect `dist/source` and install the wheel in a fresh virtual environment outside the checkout. Run `reelnester demo` and `reelnester verify` there. Share only the reviewed public export or its verified archives. Building never uploads files.
+Use a new report directory each time. The check compares the public export with this checkout, rebuilds offline and verifies both digests. It uses Git and tar to build the historical source at `fff693ad85a82273f220458cf0befb6cf5319cd7`. Without that local history, pass `--legacy-dist` followed by a trusted complete distribution built from that commit. Both builds run in fresh environments outside the checkout. Expect a verified offline demo, two rejected migration faults, a successful restore, no extra moves or directories on rerun and a complete rollback. See `results.json` and `upgrade/report.md` in the report directory. The [upgrade guide](docs/distribution.md) explains the test boundaries.
+
+Inspect `dist/source` before sharing. Share only the reviewed public export or its verified archives. Building never uploads files.

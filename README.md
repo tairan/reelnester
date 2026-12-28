@@ -17,7 +17,7 @@ mise run demo
 
 打开 `demo-state/review.html`。示例包含两部已识别视频、一份关联字幕和一个待确认视频。期待 `verification.ok=true` 和 `projected_moves=0`。4 个源文件仍在 `demo-state/sample-media`。再次试用可指定新目录 `mise run demo -- --state ./test-preview`。
 
-已安装 Python 的用户可直接执行 `python3 -m reelnester demo --state ./demo-state`。安装 wheel 后也可直接使用 `reelnester` 命令。
+已安装 Python 的用户可直接执行 `python3 -m reelnester demo --state ./demo-state`。使用 wheel 或升级已有库时，先看[安装、发行物核验与升级](docs/distribution.md)，将新旧环境分开。
 
 ## 整理自己的媒体库
 
@@ -74,6 +74,7 @@ mise run preview -- --config ./library.toml --online
 | 一次完成预览 | `mise run preview`，对应 `reelnester all` |
 | 手动执行及恢复 | `mise run preflight`、`mise run apply`、`mise run status`、`mise run resume`、`mise run rollback` |
 | 源码、wheel 和校验和 | `mise run build` |
+| [离线重建、安装、升级与回退演练](docs/distribution.md#从公开源码重建) | 构建后执行 `mise run distribution-check -- --out build/distribution-check`，每次使用新目录 |
 
 在任务名后用 `--` 传递应用参数，例如 `mise run preflight -- --help`。示例、测试和构建任务均不会对配置中的真实媒体执行移动。请将私有状态、片单和密钥留在公开仓库之外，详见[安全说明](SECURITY.md)。
 
