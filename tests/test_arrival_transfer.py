@@ -165,6 +165,10 @@ class Transfer(unittest.TestCase):
         self.run_job(save=lambda _: self.fail("repeated transfer"))
 
     def test_linux_checks_inheritance_even_when_the_last_directory_already_exists(self):
+        # BSD can silently clear setgid if we do not belong to the inherited group.
+        # Use our real group before simulating a different primary group.
+        if self.target.stat().st_gid != os.getegid():
+            os.chown(self.target, -1, os.getegid())
         self.target.chmod(0o2750)
         gid = self.target.stat().st_gid
         self.job["copy_read_gid"] = gid
