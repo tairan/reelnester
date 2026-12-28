@@ -3,7 +3,7 @@
 同一集有多种发行版时，先核对视频原名、版本和所在目录。时间轴检查只能否决已有候选，不能替无主字幕挑一份视频。
 
 - 同主干字幕可在视频旁，或在 `Sub`、`Subs`、`Subtitles` 下按已知语言和角色分层。例如 `Subs/English/SDH/Aurora.S01E02.srt` 会保留层次。可识别 `.zh-Hans.en.forced`、`.eng.sdh`、`.ja.cc` 等组合，保留原始写法。目录和文件语言冲突、同名双容器、同集多版缺少唯一版本标记时送审。
-- 视频和字幕共有的孤立拉丁语种词可能是片名或集名。例如 `S01E01.en.mkv` 和 `S01E01.en.forced.srt` 只能确定新增的 `.forced`，不能据此认定英语。若文件名中实际出现已核实的集名 `Crossing`，则 `S01E01.Crossing.eng.mkv` 与 `S01E01.Crossing.eng.forced.srt` 可以保留 `.eng.forced`。明确的复合标记和字幕目录语言仍会保留。
+- 视频和字幕共有的孤立拉丁语种词可能是片名或集名。例如 `S01E01.en.mkv` 和 `S01E01.en.forced.srt` 只能确定新增的 `.forced`，不能据此认定英语。若文件名中实际出现已核实的集名 `Crossing`，则 `S01E01.Crossing.eng.mkv` 与 `S01E01.Crossing.eng.forced.srt` 可以保留 `.eng.forced`。明确的复合标记（包括 `chseng`、`chteng`、`chsengyy`）和字幕目录语言仍会保留。
 - VobSub 的 IDX 和 SUB 必须同目录、同主干、各一份。任一端冲突时都留在原位。单独的文本 SUB 也需人工确认。原盘沿用整组规划，不提取分片字幕。
 - 已明确归属的字幕只随自己的版本移动。启用选版时，如果配套字幕无法安全跟随，相关选版可整体撤回复核。
 

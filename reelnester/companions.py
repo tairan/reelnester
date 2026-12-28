@@ -105,7 +105,7 @@ def _shared_suffix(names, explicit, media):
     # Without an actual title boundary, a single word shared with the
     # video (It, Us, en) is not independent evidence of subtitle language.
     common = longest[: len(longest) - len(explicit)]
-    if re.fullmatch(r"\.[a-zA-Z]+", common) and languages(common):
+    if re.fullmatch(r"\.[a-zA-Z]+", common) and len(languages(common)) == 1:
         return explicit
     return longest
 

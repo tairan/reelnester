@@ -203,6 +203,18 @@ class SubtitlePaths(unittest.TestCase):
                 result, _ = plan_library(index, extract(index["rows"], {}), decisions, Catalog())
                 self.assertEqual(result["entries"][sub]["target"], DEST + common + tail + ".srt")
 
+    def test_compact_bilingual_labels_are_not_a_single_language_guess(self):
+        for label in ("chseng", "chteng", "chsengyy", "chs&eng", "中英"):
+            with self.subTest(label=label):
+                stem = BASE + "." + label
+                video, sub = stem + ".mkv", stem + ".forced.srt"
+                index = snapshot(video, sub)
+                source = companions.subtitle_sources(index["rows"])[sub]
+                self.assertEqual(companions.languages(source["suffix"]), {"zh", "en"})
+                self.assertEqual(
+                    plan(index)["entries"][sub]["target"], DEST + "." + label + ".forced.srt"
+                )
+
     def test_unknown_shared_word_is_not_track_language_evidence(self):
         for title in ("It", "Us", "French"):
             with self.subTest(title=title):
