@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import resource
 import shutil
 import subprocess
@@ -99,10 +100,12 @@ def _measure(result, out, regression):
             "project"
         ]["version"]
         observed = fingerprints()
-        result.update(
-            frozen=frozen, observed=observed, same_product=frozen["product"] == observed["product"]
-        )
-        if any(frozen[k] != v for k, v in observed.items() if k != "product" or not regression):
+        # Never copy unvalidated configuration into diagnostics, even for a regression run.
+        if (
+            set(frozen) != {*observed, "inputs", "labels"}
+            or not re.fullmatch("[0-9a-f]{64}", frozen["product"])
+            or any(frozen[k] != v for k, v in observed.items() if k != "product" or not regression)
+        ):
             raise ValueError("source mismatch")
 
         stage = "inputs"
@@ -130,6 +133,9 @@ def _measure(result, out, regression):
         observed["labels"] = digest(raw)
         if observed != dict(frozen, product=observed["product"]):
             raise ValueError("label mismatch")
+        result.update(
+            frozen=frozen, observed=observed, same_product=frozen["product"] == observed["product"]
+        )
         (out / "labels.json").write_bytes(raw)
 
         stage = "safety"

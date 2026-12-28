@@ -230,6 +230,16 @@ class Reproduction(unittest.TestCase):
             self.assertNotIn(str(self.out), text)
             self.assertIn("prediction", text)
 
+    def test_invalid_manifest_values_never_enter_public_reports(self):
+        for name, options in (("product", ()), ("extra", ()), ("product", ("--regression",))):
+            with self.subTest(name=name, options=options):
+                self.out = self.out.with_name(name + str(len(options)))
+                with patch.dict(self.frozen, {name: "/synthetic/canary"}):
+                    result = self.invoke(1, *options)
+                self.assertEqual(result["errors"], ["freeze"])
+                for report in ("results.json", "results.md"):
+                    self.assertNotIn(b"canary", (self.out / report).read_bytes())
+
     def test_unsafe_target_blocks_even_when_measurement_completed(self):
         matrix = safety()
         matrix["scenarios"]["occupied"]["M4"] = 1
