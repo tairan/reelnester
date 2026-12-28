@@ -78,14 +78,18 @@ def _bonus(path):
     item = PurePosixPath(path)
     if len(parts) < 3 or item.suffix.casefold() not in VIDEO - {".iso"}:
         return False
-    stem = path_key(item.stem)
-    if re.split(r"[._ -]+", stem)[-1] not in _BONUS:
+    # Technical tags can precede or follow the extra marker. Strip only
+    # recognized labels and protect the complete title before comparing stems.
+    stem = _variant(path_key(item.stem))
+    tag = re.search(r"[._ -]+([^._ -]+)$", stem)
+    if not tag or tag[1] not in _BONUS:
         return False
     title = re.sub(r" [(][0-9]{4}[)]$", "", parts[1])
     names = {title_key(parts[1]), title_key(title)} - {""}
     if title_key(stem) in names:
         return False
-    return discs._bonus_prefix(stem) in names or code(stem)[1] is not None
+    prefix = _variant(stem[: tag.start()])
+    return title_key(prefix) in names or code(prefix)[1] is not None
 
 
 def _layout(rows, paths, all_rows):

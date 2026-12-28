@@ -228,6 +228,34 @@ class ArchiveAudit(unittest.TestCase):
             with self.subTest(p):
                 self.assertTrue(audit._bonus(p))
 
+    def test_technical_tags_do_not_hide_a_feature_extra_or_consume_a_real_title(self):
+        _seed(self.state / "cache")
+        feature = MINT + "/Mint Field (2020)"
+        extras = [
+            feature + tail + ".mkv"
+            for tech in (" [1080p]", " [1080p HDR]", ".1080p", " [2160p DV HDR10]")
+            for tag in ("-Bonus", "-预告片", "-花絮", "-featurette")
+            for tail in (tech + tag, tag + tech)
+        ]
+        for p in extras:
+            self.add(p, b"clip")
+        info = dict(width=1920, height=1080, seconds=4, codec="ffv1")
+        with patch("reelnester.probe.read_info", return_value=info):
+            report = audit.run(self.settings, as_of=AS_OF)
+        self.assertNotIn("suspected_truncation", report["counts"])
+        self.assertCountEqual(
+            [f["path"] for f in report["findings"] if f["code"] == "identity_unknown"], extras
+        )
+        for path in (
+            "Movies/The Bonus (2020)/The.Bonus [1080p HDR].mkv",
+            "Movies/Bonus (2020)/Bonus.1080p.mkv",
+            "Movies/The Bonus (2020)/The.Bonus (2020) [2160p DV].mkv",
+            feature + " [1080p Director Cut].mkv",
+            feature + " [1080p Edition=Bonus].mkv",
+        ):
+            with self.subTest(path):
+                self.assertFalse(audit._bonus(path))
+
     def test_episode_extras_do_not_fill_a_slot(self):
         _seed(self.state / "cache")
         path = FIRST + "/Opal Orchard (2020) - S01E01"
