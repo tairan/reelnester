@@ -2,7 +2,6 @@
 
 import os
 import shutil
-import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
@@ -14,6 +13,7 @@ from reelnester.catalog import Catalog
 from reelnester.io import read
 from reelnester.layout import groups
 from reelnester.projection import validate
+from tests.media_samples import render_versions
 from tests.test_planner import episode, snapshot
 from tests.test_selection import build, probe
 
@@ -118,36 +118,8 @@ class VersionInputs(unittest.TestCase):
             loser = source + ".720p.mkv"
             sub = source + ".720p.en.srt"
             (root / sub).write_bytes(b"alternate caption")
-            # Sparse black frames and silent audio reach the episode runtime cheaply.
             (root / winner).unlink()
-            for path, size in [(winner, "320x180"), (loser, "160x90")]:
-                subprocess.run(
-                    [
-                        "ffmpeg",
-                        "-nostdin",
-                        "-v",
-                        "error",
-                        "-f",
-                        "lavfi",
-                        "-i",
-                        f"color=size={size}:rate=1/10",
-                        "-f",
-                        "lavfi",
-                        "-i",
-                        "anullsrc=r=8000:cl=mono",
-                        "-t",
-                        "2400",
-                        "-c:v",
-                        "ffv1",
-                        "-c:a",
-                        "flac",
-                        "-threads",
-                        "1",
-                        str(root / path),
-                    ],
-                    check=True,
-                    timeout=60,
-                )
+            render_versions(root, winner, loser)
 
             def files():
                 return {
