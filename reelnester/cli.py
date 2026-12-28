@@ -124,6 +124,13 @@ def parser():
     policy.add_argument(
         "--allow-ssh", action="store_true", help="allow read-only source checks over SSH"
     )
+    picture = commands.add_parser(
+        "picture", help="compare aligned picture samples without changing a plan"
+    )
+    picture.add_argument("--config", required=True, type=Path)
+    picture.add_argument(
+        "--replay", metavar="ID", help="recheck a saved comparison without reading media"
+    )
     idx = commands.add_parser("index", help="reconcile a local filesystem index without media changes")
     idx.add_argument("--config", type=Path, required=True)
     idx.add_argument("--rebuild", action="store_true", help="recompute every record and NFO")
@@ -184,6 +191,14 @@ def main(argv=None):
             from . import policy
 
             result = policy.command(configure(args.pop("config")), **args)
+        elif command == "picture":
+            from . import picture
+
+            path = args["config"]
+            if args["replay"] is not None:
+                result = picture.replay(index_settings(path, changes=True).state, args["replay"])
+            else:
+                result = picture.command(configure(path))
         elif command == "index":
             from . import index
 

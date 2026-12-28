@@ -90,6 +90,10 @@ run = "python -m reelnester audit"
 description = "Compare local library health, available versions and storage"
 run = "python -m reelnester health"
 
+[tasks.picture]
+description = "Compare aligned picture samples or replay a saved diagnostic"
+run = "python -m reelnester picture"
+
 [tasks.subtitle-copy]
 description = "Export one reviewed fixed offset as a separate SRT outside the library"
 run = "python -m reelnester subtitle-copy"

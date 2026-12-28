@@ -136,6 +136,8 @@ _Incoming/August (2020)/
 
 ## 主版本选择
 
+需要复核高分辨率版本是否真的更清晰时，在本地预览中同时开启 `best_version` 与 `compare_content`。再运行 [picture 画质对比](picture.md)，查看正文片段、设备限制和不确定性。画质建议不会改写原计划。
+
 若想优先选择特定音轨、较小文件、兼容编码或完整原盘，先在配置里启用 `best_version`，再[对当前和历史快照回测偏好](policy.md)。可将命名模板限定到指定的整部电影或剧集。
 
 在本地配置中设 `best_version = true`，或在采集时使用 `--best-version` 并在正式配置中保留该设置。该模式会自动开启技术探测。使用 `mise install` 提供的 ffprobe 和 FFmpeg，SSH 场景需配置 `probe_root`。

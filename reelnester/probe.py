@@ -216,6 +216,28 @@ def read_quality(path):
     return clean_quality(_inspect(path, _QUALITY))
 
 
+def picture_stream(path, expected):
+    """Confirm that the sampled first stream is the only primary video from the preview."""
+    extra = ":stream=sample_aspect_ratio,color_range:stream_side_data=rotation"
+    data = _inspect(path, _QUALITY + extra)
+    videos = [
+        stream
+        for stream in data["streams"]
+        if stream.get("codec_type") == "video"
+        and not _marked(stream, "attached_pic", "still_image", "timed_thumbnails")
+    ]
+    if len(videos) != 1:
+        return dict(error="主视频流不唯一，无法核实音画与画质检查使用同一轨道")
+    if clean_quality(data) != expected:
+        return dict(error="当前媒体技术参数与冻结预览不一致")
+    video = videos[0]
+    if video.get("sample_aspect_ratio") not in (None, "1:1", "N/A") or any(
+        item.get("rotation") for item in video.get("side_data_list", [])
+    ):
+        return dict(error="无法直接对齐非方形像素或旋转画面")
+    return dict(transfer=video.get("color_transfer"), range=video.get("color_range"))
+
+
 def _cached(path, quality):
     if path.is_symlink() or not path.is_file():
         return None

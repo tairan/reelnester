@@ -2,12 +2,11 @@
 
 import sqlite3
 from collections import defaultdict
-from contextlib import closing
 from pathlib import Path
 
-from . import arrival_groups, audit, audit_types, batch_review, discs, execution, layout, pipeline
+from . import arrival_groups, audit, audit_types, batch_review, discs, execution, layout
 from .catalog import work_key
-from .io import check_database, read
+from .io import read
 from .signals import SKIP_SAMPLE, TYPES, VIDEO
 from .tree import require
 
@@ -21,19 +20,9 @@ def pending(settings):
     if not database.is_file() or not (folder / "plan.json").is_file():
         return dict(reason="没有活动预览。运行 all 生成计划后重新检查。", groups=[])
     try:
-        check_database(database, "catalog")
-        for suffix in ("-journal", "-wal"):
-            side = database.with_name(database.name + suffix)
-            require(not side.exists() or not side.stat().st_size, "catalog busy")
-        uri = database.resolve().as_uri() + "?mode=ro&immutable=1"
-        with closing(sqlite3.connect(uri, uri=True)) as db:
-            index, plan, bundle = pipeline.published(db, folder)
-            require(index["root"] == settings.source.root, "different library")
-            execution.check_inputs(db, settings, index, plan, bundle, reviewing=True)
-            report = pipeline.verify(db, settings, live=True, publish=False)
-            require(report["ok"] and report["plan_id"] == plan["plan_id"], "stale plan")
-            _, _, groups = batch_review._base(index, bundle)
-            require(read(folder / "plan.json") == plan, "preview changed")
+        index, plan, bundle = execution.reviewed_preview(settings)
+        _, _, groups = batch_review._base(index, bundle)
+        require(read(folder / "plan.json") == plan, "preview changed")
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, RuntimeError):
         return dict(reason="预览与现场不符或无法核验。检查来源和配置后重新运行 all。", groups=[])
     found = []

@@ -115,20 +115,31 @@ def _language_rank(item, priorities):
     return next((i for i, code in enumerate(priorities) if code in tags), len(priorities))
 
 
-def _compatible(item):
+def compatibility(item):
+    """One playback profile for policy selection and read-only diagnostics."""
+    if not _usable(item):
+        return None, "缺少可靠的视频或音轨记录"
     depth, hdr = item.get("bit_depth"), item.get("hdr")
-    if (
-        item["codec"] != "h264"
-        or item["width"] > 1920
-        or item["height"] > 1080
-        or not any(t["codec"] == "aac" and t["channels"] == 2 for t in item["audio"])
-        or (_valid_depth(depth) and depth != 8)
-        or (hdr in _RANGES and hdr != "SDR")
-    ):
-        return False
+    limits = []
+    if item["codec"] != "h264":
+        limits.append("视频编码不是 H.264")
+    if item["width"] > 1920 or item["height"] > 1080:
+        limits.append("超过 1920×1080")
+    if not any(t["codec"] == "aac" and t["channels"] == 2 for t in item["audio"]):
+        limits.append("没有 AAC 双声道正片音轨")
+    if _valid_depth(depth) and depth != 8:
+        limits.append(f"视频为 {depth} bit")
+    if hdr in _RANGES and hdr != "SDR":
+        limits.append(f"动态范围为 {hdr}")
+    if limits:
+        return False, "、".join(limits)
     if _valid_depth(depth) and hdr in _RANGES:
-        return True
-    return None
+        return True, "实测视频及至少一条正片音轨符合兼容偏好"
+    return None, "位深或动态范围未知"
+
+
+def _compatible(item):
+    return compatibility(item)[0]
 
 
 def _preferred(items, rules, rows):

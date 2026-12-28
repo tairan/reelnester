@@ -13,6 +13,7 @@ _OUTPUTS = (
     "arrivals",
     "audit",
     "health",
+    "picture",
     "subtitle-copies",
     "metadata",
     "policy",
