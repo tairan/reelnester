@@ -21,6 +21,14 @@ Review the repository configuration before trusting it. Use `mise run format` to
 - Keep network and storage behind the existing module boundaries. See [architecture](docs/architecture.md). Preserve the read-only preview contract and explicit execution fingerprint and explain any changes to report schemas or cache keys.
 - State which tests ran, what changed for users, and which environments or services remain untested.
 
+## Reproduce the toolchain
+
+Use a current mise with lazy tool support. A plain `mise install` installs the pinned Python, uv, Ruff and FFmpeg (including ffprobe). The offline demo and environment-based TMDB credentials do not require SOPS. Run `mise install sops` before using an encrypted configuration. Once `sops_file` is set, failure to read it blocks the request, even with a token in the environment.
+
+`mise run doctor` reports tool versions or installation hints. It exits unsuccessfully for a missing or failed required tool. A missing SOPS is advisory. The diagnostic skips the download that a lazy SOPS shim would normally start. The command does not inspect credentials, user configuration or media. Run `python tools/doctor.py` directly to diagnose an existing PATH without mise installing missing tools.
+
+To update a version, change its pin in `mise.toml`, run `mise install` (and `mise install sops` for SOPS), then repeat the checks above, `mise run benchmark` and the reproducible build below. Compare results in a fresh checkout and review changes to the exported source before merging. CI uses those same tasks and repeats the demo from the installed wheel.
+
 ## Build a distribution
 
 The repository pins `uv` and `ruff` in `mise.toml`. Use a fresh or empty output directory. The build needs access to the build backend on its first run. Pass `--offline` when the backend is cached.

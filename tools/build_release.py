@@ -28,6 +28,7 @@ FIXED = {
     "pyproject.toml",
     "reelnester/tmdb.svg",
     "tools/build_release.py",
+    "tools/doctor.py",
 }
 PATTERNS = {"reelnester": "*.py", "tests": "*.py", "docs": "*.md", "examples": "*.toml"}
 REQUIRED = {"reelnester/__init__.py", "reelnester/cli.py", "reelnester/demo.py", "tests/test_release.py"}

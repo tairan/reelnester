@@ -30,6 +30,10 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - run: mise tasks validate
       - run: mise run doctor
+      - name: Preview and verify the offline sample using project tasks
+        run: |
+          mise run demo -- --state "$RUNNER_TEMP/preview"
+          mise run verify -- --state "$RUNNER_TEMP/preview" --root "$RUNNER_TEMP/preview/sample-media" --live
       - run: mise run check
       - run: mise run benchmark
       - run: mise run build

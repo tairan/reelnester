@@ -6,7 +6,7 @@
 
 ## 离线试用
 
-macOS 或 Linux，Python 3.11 及以上。运行时仅依赖 Python 标准库。源码仓库用 [mise](https://mise.jdx.dev/) 固定 Python、uv、Ruff、FFmpeg 和 SOPS 版本。检查 `mise.toml` 后运行以下命令。
+macOS 或 Linux，Python 3.11 及以上。运行时仅依赖 Python 标准库。源码仓库用 [mise](https://mise.jdx.dev/) 固定 Python、uv、Ruff、FFmpeg（含 ffprobe）和可选 SOPS 的版本。检查 `mise.toml` 后运行以下命令。
 
 ```sh
 mise trust ./mise.toml
@@ -33,7 +33,7 @@ mise run verify -- --config ./library.toml --live
 
 ### 用 TMDB 自动识别
 
-将 [TMDB API 设置](https://www.themoviedb.org/settings/api)中的 **API Read Access Token** 设为环境变量 `TMDB_ACCESS_TOKEN`，或[配置 SOPS](docs/usage.md#在线检索)。两者同时配置时优先使用 SOPS。
+将 [TMDB API 设置](https://www.themoviedb.org/settings/api)中的 **API Read Access Token** 设为环境变量 `TMDB_ACCESS_TOKEN`，或[配置 SOPS](docs/usage.md#在线检索)。仅使用加密文件时需执行 `mise install sops`。配置了 `sops_file` 后，解密失败会停止读取凭据，不会改用环境变量。
 
 加上 `--online` 后，ReelNester 只在缺少缓存时向 TMDB 发送候选片名、年份或作品标识等信息，不上传视频。
 

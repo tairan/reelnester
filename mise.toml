@@ -3,22 +3,16 @@ python = "3.13.18"
 uv = "0.14.0"
 ruff = "0.17.8"
 ffmpeg = "9.1.0"
-sops = "3.13.3"
+sops = { version = "3.13.3", lazy = true }
 
 [env]
 PYTHONDONTWRITEBYTECODE = "1"
 RUFF_NO_CACHE = "true"
 
 [tasks.doctor]
+quiet = true
 description = "Show local tool versions without opening the media library"
-run = [
-    "python --version",
-    "uv --version",
-    "ruff --version",
-    "ffmpeg -version | head -n 1",
-    "ffprobe -version | head -n 1",
-    "sops --version --disable-version-check",
-]
+run = "python tools/doctor.py"
 
 [tasks.format]
 description = "Organize imports and format project files"
