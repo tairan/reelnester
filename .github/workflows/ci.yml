@@ -27,6 +27,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The upgrade rehearsal builds the known earlier source by its full commit ID.
+          fetch-depth: 0
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       - run: mise tasks validate
       - run: mise run doctor
@@ -36,16 +38,13 @@ jobs:
           mise run verify -- --state "$RUNNER_TEMP/preview" --root "$RUNNER_TEMP/preview/sample-media" --live
       - run: mise run check
       - run: mise run benchmark
-      - run: mise run build
-      - name: Rebuild the exported source using cached build dependencies
+      - name: Build and check both release archives
         run: |
-          python dist/source/tools/build_release.py --offline --out-dir "$RUNNER_TEMP/rebuilt"
-          cd "$RUNNER_TEMP/rebuilt"
-          sha256sum --check "$GITHUB_WORKSPACE/dist/SHA256SUMS"
-      - name: Run installed wheel outside the checkout
+          umask 022
+          mise run build
+          (cd dist && sha256sum --check SHA256SUMS)
+      - name: Rebuild offline, install outside the checkout and rehearse upgrade and recovery
         run: |
-          python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --no-index --no-deps dist/*.whl
-          cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/venv/bin/reelnester" demo --state "$RUNNER_TEMP/demo"
-          "$RUNNER_TEMP/venv/bin/reelnester" verify --state "$RUNNER_TEMP/demo" --root "$RUNNER_TEMP/demo/sample-media" --live
+          umask 077
+          mise run distribution-check -- --out "$RUNNER_TEMP/distribution-check"
+          cat "$RUNNER_TEMP/distribution-check/upgrade/report.md"

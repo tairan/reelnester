@@ -1,6 +1,7 @@
 """Exercise the publication boundary using only isolated local fixtures."""
 
 import io
+import stat
 import tarfile
 import tempfile
 import unittest
@@ -12,13 +13,20 @@ from tools import build_release as release
 
 
 class ReleaseTests(unittest.TestCase):
+    metadata = (
+        b"Metadata-Version: 2.4\nName: reelnester\nVersion: 0.1.0\nRequires-Python: >=3.11\n"
+        b"License-Expression: MIT\nLicense-File: LICENSE\n"
+    )
+    wheel_name = "reelnester-0.1.0-py3-none-any.whl"
+    info = "reelnester-0.1.0.dist-info/"
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         expected = release.FIXED | release.REQUIRED | {"docs/guide.md", "examples/demo.toml"}
         self.public = {name: b"public" for name in expected}
-        self.public["pyproject.toml"] = b'[project]\nversion = "0.1.0"\n'
+        self.public["pyproject.toml"] = b'[project]\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
         release.write_tree(self.root, self.public)
 
     def test_allowlist_ignores_local_files_without_reading_them(self):
@@ -98,7 +106,7 @@ class ReleaseTests(unittest.TestCase):
 
     def make_sdist(self, extra):
         archive = self.root / "reelnester-0.1.0.tar.gz"
-        data = {**self.public, "PKG-INFO": b"metadata", **extra}
+        data = {**self.public, "PKG-INFO": self.metadata, **extra}
         with tarfile.open(archive, "w:gz") as tar:
             for name, content in data.items():
                 entry = tarfile.TarInfo("reelnester-0.1.0/" + name)
@@ -126,33 +134,77 @@ class ReleaseTests(unittest.TestCase):
                     self.make_sdist({name: b"changed"}), self.root / "public.tar.gz", self.public
                 )
 
-    def test_wheel_rejects_extra_files_modified_modules_and_private_metadata(self):
-        wheel = self.root / "reelnester-0.1.0-py3-none-any.whl"
-        info = "reelnester-0.1.0.dist-info/"
+    def make_wheel(self, wheel, extra):
         expected = {k: v for k, v in self.public.items() if k.startswith("reelnester/")}
-        for item in (
-            "licenses/LICENSE",
-            "METADATA",
-            "WHEEL",
-            "RECORD",
-            "entry_points.txt",
-            "top_level.txt",
-        ):
-            expected[info + item] = b"public"
+        expected[self.info + "licenses/LICENSE"] = self.public["LICENSE"]
+        expected[self.info + "METADATA"] = self.metadata
+        for item in ("WHEEL", "RECORD", "entry_points.txt", "top_level.txt"):
+            expected[self.info + item] = b"public"
+        with zipfile.ZipFile(wheel, "w") as archive:
+            for path, payload in (expected | extra).items():
+                archive.writestr(path, payload)
+
+    def test_wheel_rejects_extra_files_modified_modules_and_private_metadata(self):
+        wheel = self.root / self.wheel_name
         for name, data in [
             ("", b""),
             ("reelnester/cli.py", b"changed"),
             ("tests/data.txt", b"extra"),
-            (info + "METADATA", b"/" + b"Users/example"),
+            (self.info + "licenses/LICENSE", b"changed"),
+            (self.info + "METADATA", self.metadata + b"\n/" + b"Users/example"),
         ]:
-            contents = expected.copy()
-            if name:
-                contents[name] = data
-            with zipfile.ZipFile(wheel, "w") as archive:
-                for path, payload in contents.items():
-                    archive.writestr(path, payload)
+            self.make_wheel(wheel, {name: data} if name else {})
             if name:
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     release.verify_wheel(wheel, self.public)
             else:
                 release.verify_wheel(wheel, self.public)
+
+    def test_both_archives_require_unambiguous_license_and_project_metadata(self):
+        wheel = self.root / self.wheel_name
+        for data in (
+            self.metadata.replace(b"MIT", b"Other"),
+            self.metadata.replace(b"License-File:", b"\nLicense-File:"),
+            self.metadata + b"License-File: OTHER\n",
+            self.metadata.replace(b"reelnester", b"other"),
+            self.metadata.replace(b"0.1.0", b"0.0.1"),
+            self.metadata.replace(b"3.11", b"3.12"),
+        ):
+            with (
+                self.subTest(archive="sdist", metadata=data),
+                self.assertRaisesRegex(ValueError, "PKG-INFO"),
+            ):
+                release.normalize_sdist(
+                    self.make_sdist({"PKG-INFO": data}), self.root / "public.tar.gz", self.public
+                )
+            self.make_wheel(wheel, {self.info + "METADATA": data})
+            with (
+                self.subTest(archive="wheel", metadata=data),
+                self.assertRaisesRegex(ValueError, "METADATA"),
+            ):
+                release.verify_wheel(wheel, self.public)
+
+    @patch("tools.build_release.subprocess.run")
+    def test_only_wheel_backend_uses_a_fixed_umask(self, run):
+        def backend(command, *, cwd, **kwargs):
+            if "--sdist" in command:
+                self.assertNotIn("umask", kwargs)
+                archive = self.make_sdist({})
+                (cwd / "dist").mkdir()
+                archive.rename(cwd / "dist" / archive.name)
+            else:
+                self.assertEqual(kwargs.get("umask"), 0o022)
+                target = Path(command[command.index("--out-dir") + 1])
+                target.mkdir(exist_ok=True)
+                wheel = target / self.wheel_name
+                self.make_wheel(wheel, {})
+                wheel.chmod(0o644)
+
+        run.side_effect = backend
+        output = self.root / "out"
+        output.mkdir(mode=0o700)
+        release.build(self.root, output, offline=True)
+        self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o700)
+        self.assertEqual(
+            (output / self.wheel_name).stat().st_mode, (output / "SHA256SUMS").stat().st_mode
+        )

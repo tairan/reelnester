@@ -38,6 +38,10 @@ depends = ["lint", "test"]
 description = "Build the public source tree, wheel, sdist and checksums"
 run = "python tools/build_release.py"
 
+[tasks.distribution-check]
+description = "Rebuild a trusted distribution and rehearse an upgrade in fresh environments"
+run = "python -B -m tests.distribution_acceptance"
+
 [tasks.demo]
 description = "Preview a sample in ./demo-state or a fresh --state directory"
 run = "python -m reelnester demo --state ./demo-state"

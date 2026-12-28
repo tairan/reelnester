@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import tomllib
 import zipfile
+from email.parser import BytesHeaderParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +53,20 @@ def check_content(name: str, data: bytes) -> None:
         raise ValueError(f"non-text release file {name}") from None
     if "\0" in text or PRIVATE_CONTENT.search(text):
         raise ValueError(f"possible private data in {name}")
+
+
+def check_metadata(name: str, data: bytes, sources: dict[str, bytes]) -> None:
+    project = tomllib.loads(sources["pyproject.toml"].decode())["project"]
+    expected = {
+        "Name": "reelnester",
+        "Version": project["version"],
+        "Requires-Python": project["requires-python"],
+        "License-Expression": "MIT",
+        "License-File": "LICENSE",
+    }
+    headers = BytesHeaderParser().parsebytes(data)
+    if headers.defects or any(headers.get_all(key) != [value] for key, value in expected.items()):
+        raise ValueError(f"invalid distribution metadata in {name}")
 
 
 def checked_path(root: Path, name: str) -> Path:
@@ -113,6 +128,7 @@ def normalize_sdist(archive: Path, target: Path, sources: dict[str, bytes]) -> N
     if "PKG-INFO" not in contents or contents != {**sources, "PKG-INFO": contents["PKG-INFO"]}:
         raise ValueError("sdist does not match the source tree")
     check_content("PKG-INFO", contents["PKG-INFO"])
+    check_metadata("PKG-INFO", contents["PKG-INFO"], sources)
     with target.open("wb") as stream, gzip.GzipFile("", "wb", fileobj=stream, mtime=EPOCH) as gz:
         with tarfile.open(fileobj=gz, mode="w") as dst:
             for name, data in sorted(contents.items()):
@@ -138,6 +154,8 @@ def verify_wheel(wheel: Path, sources: dict[str, bytes]) -> None:
             if stat.S_ISLNK(member.external_attr >> 16) or (name in files and files[name] != data):
                 raise ValueError("wheel does not match the source tree")
             check_content(name, data)
+            if name == metadata + "METADATA":
+                check_metadata(name, data, sources)
 
 
 def build(root: Path, output: Path, offline: bool = False) -> None:
@@ -168,17 +186,29 @@ def build(root: Path, output: Path, offline: bool = False) -> None:
         write_tree(release / "source", sources)
         sdist = release / f"{stem}.tar.gz"
         normalize_sdist(work / "project/dist" / sdist.name, sdist, sources)
+        # Setuptools records the builder's file modes in the ZIP. Keep the caller's
+        # permissions on the delivered wheel by writing it outside that subprocess.
+        wheel_dir = work / "wheel"
         subprocess.run(
-            command + ["--wheel", str(sdist), "--out-dir", str(release)], cwd=work, check=True, env=env
+            command + ["--wheel", str(sdist), "--out-dir", str(wheel_dir)],
+            cwd=work,
+            check=True,
+            env=env,
+            umask=0o022,
         )
         wheel = release / f"{stem}-py3-none-any.whl"
-        verify_wheel(wheel, sources)
-        if set(release.iterdir()) != {sdist, wheel, release / "source"}:
+        built = wheel_dir / wheel.name
+        if set(wheel_dir.iterdir()) != {built} or set(release.iterdir()) != {sdist, release / "source"}:
             raise ValueError("unexpected release files")
+        verify_wheel(built, sources)
+        wheel.write_bytes(built.read_bytes())
         checksums = "".join(
             f"{hashlib.sha256(item.read_bytes()).hexdigest()}  {item.name}\n" for item in (sdist, wheel)
         )
         (release / "SHA256SUMS").write_text(checksums, encoding="ascii")
+        if output.exists():
+            # Replacing an empty directory must not widen its existing permissions.
+            release.chmod(stat.S_IMODE(release.stat().st_mode & output.stat().st_mode))
         release.rename(output)
 
 

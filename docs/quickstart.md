@@ -12,13 +12,17 @@ python3 -m reelnester demo --state ./demo-state
 
 Choose a new or empty path. Open `demo-state/review.html` in a browser. Expect four files, three verified proposals including a subtitle, and one video routed to manual review. All four original files remain under `demo-state/sample-media`. The replay should report `verification.ok=true` and `projected_moves=0`.
 
-To install a release wheel from a local directory, run
+Check both archive digests against a trusted build before installing its wheel. In the distribution directory, use a fresh environment outside the checkout.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install --no-index --no-deps ./reelnester-0.2.0-py3-none-any.whl
-.venv/bin/reelnester --help
+TRY=$(mktemp -d)
+python3 -I -m venv "$TRY/env"
+"$TRY/env/bin/python" -I -m pip --isolated install --no-index --no-deps ./reelnester-0.2.0-py3-none-any.whl
+"$TRY/env/bin/reelnester" demo --state "$TRY/preview"
+"$TRY/env/bin/reelnester" verify --state "$TRY/preview" --root "$TRY/preview/sample-media" --live
 ```
+
+Different builds can share version 0.2.0. Keep the previous environment and record both wheel digests. Finish or roll back any pending execution with the original tools before upgrading. Back up the media, configuration, full state, cache and execution journal. Rehearse on a separate copy and repeat live verification and preflight. See the [distribution check](../CONTRIBUTING.md#build-a-distribution) and [recovery steps](distribution.md).
 
 ## Preview real files
 
