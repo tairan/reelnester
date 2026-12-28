@@ -20,6 +20,7 @@ _OUTPUTS = (
     "catalog.sqlite-journal",
     "catalog.sqlite-wal",
     "catalog.sqlite-shm",
+    "index",
     "index.json",
     "evidence.json",
     "streams.json",
