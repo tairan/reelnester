@@ -178,6 +178,7 @@ class Execution(unittest.TestCase):
         original = "_Incoming/Night.Ferry.S01E01.mkv"
         extra = "_Incoming/Night.Ferry.S01E01.720p.mkv"
         (self.root / extra).parent.mkdir(exist_ok=True)
+        (self.root / original).write_bytes(b"first")
         (self.root / extra).write_bytes(b"second")
         self.config.write_text(self.config.read_text() + "best_version = true\n")
         technical = {original: probe(1920, seconds=2400), extra: probe(1280, seconds=2400)}

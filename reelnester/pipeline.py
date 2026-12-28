@@ -84,9 +84,10 @@ def collect(index, settings: Settings, online=False, *, prior=None, inherited=No
     if settings.probe or settings.best_version:
         root = settings.probe_root or Path(settings.source.root)
         candidates = extract(rows, {})
+        incomplete = layout.incomplete_members(rows) if settings.best_version else set()
         streams = probe.measure(
             rows,
-            [p for p, s in candidates.items() if "蓝光原盘" not in s.flags],
+            [p for p, s in candidates.items() if p not in incomplete and "蓝光原盘" not in s.flags],
             root,
             settings.state / "probe",
             native=not settings.host and str(root) == index["root"],

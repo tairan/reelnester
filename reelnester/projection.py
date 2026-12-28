@@ -49,6 +49,8 @@ def _selections(rows, entries, selections):
         )
         participants.update(members)
         primary = entries[winner]
+        if "primary_target" in group:  # Plans predating this field still carry the entry target.
+            require(group["primary_target"] == primary["target"], "primary target mismatch")
         require(
             primary["status"] in {"keep", "move"} and primary["target"].split("/")[0] in TYPES,
             "primary must remain in the library",

@@ -50,6 +50,20 @@ class AlignmentTests(unittest.TestCase):
                 check = [dict(self.match, **changes)]
                 self.assertIsNone(choose(self.pair, (), self.probes, {}, check).winner)
 
+    def test_incomplete_observations_cannot_authorize_a_duration_exception(self):
+        for value in ({"width": 1920}, {"seconds": "n/a"}, {"seconds": 0}, [3000]):
+            with self.subTest(value=value):
+                probes = {**self.probes, self.pair[0]: value}
+                self.assertEqual(alignment.measure({}, [self.pair], probes, Path("."), native=True), [])
+        for check in (
+            {},
+            dict(self.match, offsets=None),
+            dict(self.match, correlations=[True] * 3),
+            dict(self.match, offsets=["60"] * 3),
+        ):
+            with self.subTest(check=check):
+                self.assertIsNone(choose(self.pair, (), self.probes, {}, [check]).winner)
+
     def test_collection_is_bounded_and_drops_changed_sources(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

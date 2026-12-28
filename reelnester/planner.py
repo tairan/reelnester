@@ -3,8 +3,8 @@
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath as Path
 
-from .companions import propose
-from .layout import component, videos
+from .companions import resolve_companions
+from .layout import component, incomplete_members, videos
 from .projection import validate
 from .quality import DUPLICATES
 from .review import checklist
@@ -95,24 +95,48 @@ def _empty_dirs(rows, entries):
     }
 
 
+def _withdraw(selections, blocked):
+    """Withdraw every comparison containing a blocked video."""
+    withdrawn = set()
+    for primary, group in list(selections.items()):
+        if blocked.intersection(group["members"]):
+            withdrawn.update(group["members"])
+            del selections[primary]
+    return withdrawn
+
+
+def _attachments(rows, entries, proposals, excluded):
+    attachments, owners = resolve_companions(
+        rows,
+        {p: e for p, e in entries.items() if e["kind"] == "file" and Path(p).suffix.lower() in VIDEO},
+        excluded=excluded,
+    )
+    conflicts = _conflicts(rows, {**proposals, **attachments})
+    return {p: e for p, e in attachments.items() if p not in conflicts}, owners
+
+
 def _assemble(rows, signals, decisions, catalog, quality):
     discs = disc_members(rows)
+    excluded = discs | incomplete_members(rows) if quality is not None else discs
     proposals, held, selections = videos(
-        rows, signals, {p: d for p, d in decisions.items() if p not in discs}, catalog, quality=quality
+        rows,
+        signals,
+        {p: d for p, d in decisions.items() if p not in excluded},
+        catalog,
+        quality=quality,
     )
     bad = _conflicts(rows, proposals)
-    for primary, group in list(selections.items()):
-        if bad.intersection(group["members"]):
-            bad.update(group["members"])
-            del selections[primary]
+    bad.update(_withdraw(selections, bad))
     for p in bad:
         if p in decisions:
             held[p] = "文件目标或上级路径冲突"
         del proposals[p]
     entries = {}
     for p, row in sorted(rows.items()):
-        if p in discs and row["kind"] == "file" and eligible(p, row):
-            why = "原盘结构整体保留，等待整盘复核"
+        if p in excluded and row["kind"] == "file" and eligible(p, row):
+            why = (
+                "原盘结构整体保留，等待整盘复核" if p in discs else "素材未完成，等待下载结束后重新扫描"
+            )
             entries[p] = _pending(p, why, stay=True)
         elif p in proposals:
             entries[p] = proposals[p]
@@ -122,14 +146,22 @@ def _assemble(rows, signals, decisions, catalog, quality):
             entries[p] = _pending(p, "附件或其他资源缺少唯一关联")
         else:
             entries[p] = _protected(p, row)
-    attachments = propose(
-        rows,
-        {p: e for p, e in entries.items() if e["kind"] == "file" and Path(p).suffix.lower() in VIDEO},
-    )
-    conflicts = _conflicts(rows, {**proposals, **attachments})
-    for p, entry in attachments.items():
-        if p not in conflicts and p not in discs:
-            entries[p] = entry
+    attachments, owners = _attachments(rows, entries, proposals, excluded)
+    rejected = {owner for p, owner in owners.items() if p not in attachments}
+    withdrawn = _withdraw(selections, rejected)
+    if withdrawn:
+        reason = "版本附件目标或上级路径冲突"
+        for p in withdrawn:
+            del proposals[p]
+            entries[p] = (
+                _pending(p, reason, decisions[p].evidence) if p in decisions else _protected(p, rows[p])
+            )
+        # Work-level artwork also depends on the original set of confirmed videos.
+        affected = {p for p, owner in owners.items() if owner in withdrawn}
+        attachments, _ = _attachments(rows, entries, proposals, excluded | affected)
+        for p in affected:
+            entries[p] = _pending(p, reason)
+    entries.update(attachments)
     # New arrivals sometimes have the same path as an older review item.
     # Use a stable, distinct review root and preserve the full relative name.
     occupied = {path_key(p) for p in rows}
