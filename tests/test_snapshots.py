@@ -7,7 +7,8 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
-from reelnester import demo, inventory, pipeline, repository, snapshots
+from reelnester import demo, interfaces, inventory, pipeline, repository, snapshots
+from reelnester.config import Settings
 from reelnester.io import read, write
 from reelnester.tree import digest
 
@@ -255,6 +256,8 @@ class PublishedTest(unittest.TestCase):
             (sub, dict(related="_Incoming/Absent.mkv")),
             (sub, dict(related="_Incoming")),
             (sub, dict(related=sub)),
+            (sub, dict(related=None)),
+            (video, dict(related="_Incoming/Box/Leaf/Blue.Observatory.2020.mp4")),
             (video, dict(media=dict(media, kind="unknown"))),
             (video, dict(media=dict(media, id=True))),
             (video, dict(media=dict(media, season=-1))),
@@ -268,6 +271,20 @@ class PublishedTest(unittest.TestCase):
                 self.republish()
                 with self.assertRaises(ValueError):
                     snapshots.published(self.state)
+
+    def test_structure_preserves_recorded_owner_but_replay_checks_the_match(self):
+        source = "_Incoming/Night.Ferry.S01E01.en.srt"
+        other = "_Incoming/Box/Leaf/Blue.Observatory.2020.mp4"
+        self.plan["entries"][source]["related"] = other
+        self.republish()
+        write(self.state / "changes.json", pipeline._changes(self.plan))
+        write(self.state / "selections.json", pipeline._selections(self.plan))
+        report = interfaces.report(self.state)
+        self.assertEqual(report["validation"], "structure")
+        recorded = next(row for row in report["decisions"] if row["source"] == source)
+        self.assertEqual(recorded["related"], other)
+        with self.assertRaisesRegex(ValueError, "offline replay differs"):
+            pipeline.run("verify", Settings(state=self.state))
 
     def test_linked_state_rejected(self):
         alias = self.state / "alias"

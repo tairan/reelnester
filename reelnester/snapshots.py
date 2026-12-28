@@ -4,7 +4,17 @@ import re
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
 
-from . import content, contract_io, inventory, policy_rules, projection, quality, repository, subtitles
+from . import (
+    companions,
+    content,
+    contract_io,
+    inventory,
+    policy_rules,
+    projection,
+    quality,
+    repository,
+    subtitles,
+)
 from .signals import VIDEO
 from .tree import digest, parent, path_key, require
 
@@ -224,8 +234,21 @@ def _decisions(entries):
         if "policy_hold" in entry:
             key = entry["policy_hold"]
             require(isinstance(key, str) and re.fullmatch("movie/[1-9][0-9]*", key), "invalid held work")
-        # Shared posters have no unique owner. Disc anchors are checked by projection.
-        if (owner := entry.get("related")) is not None:
+        # Only artwork and NFOs can be shared. Projection checks disc anchors separately.
+        owner = entry.get("related")
+        if "related" in entry:
+            suffix = PurePosixPath(path).suffix.lower()
+            require(
+                entry["kind"] == "file"
+                and "disc_anchor" not in entry
+                and (
+                    suffix == ".nfo"
+                    or suffix in companions._IMAGES
+                    or (suffix in companions._SUBS and owner is not None)
+                ),
+                "invalid companion type",
+            )
+        if owner is not None:
             require(
                 isinstance(owner, str)
                 and owner != path
