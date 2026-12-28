@@ -60,7 +60,7 @@ def _existing(directory, names):
 
 _ROLE = r"(?:poster|folder|cover|front)[0-9]*(?:[ ._-].*)?"
 _SEASON = re.compile(
-    rf"(?:^|[ ._-])(?:season[ ._-]*([0-9]{{1,3}}|specials)|s([0-9]{{1,3}}))(?:[ ._-]+{_ROLE})?$"
+    rf"(?:^|[ ._-])(?:season[ ._-]*(0*[0-9]{{1,3}}|specials)|s(0*[0-9]{{1,3}}))(?:[ ._-]+{_ROLE})?$"
 )
 _ART = re.compile(rf"(?:^|[ ._-]){_ROLE}$")
 
@@ -76,7 +76,11 @@ def _episode_image(stem, episodes):
     if stem in episodes:
         return True
     return any(
-        stem[:i].rstrip(" ._-") in episodes and re.fullmatch(_ROLE, stem[i + 1 :])
+        stem[:i].rstrip(" ._-") in episodes
+        and (
+            re.fullmatch(_ROLE, stem[i + 1 :])
+            or re.split(r"[ ._-]", stem[i + 1 :], maxsplit=1)[0].rstrip("0123456789") in companions._ART
+        )
         for i, sep in enumerate(stem)
         if sep in " ._-"
     )
@@ -138,7 +142,7 @@ def inspect(root, item):
             if ext in _IMAGES and episodes and _episode_image(stem, episodes):
                 continue
             scope = _season(stem) if kind in ("season", "tvshow") else None
-            seasonal = scope is not None and scope == number
+            seasonal = scope is not None and scope == number and stem not in episodes
             if ext == ".nfo":
                 if parent and _nfo("tvshow", directory.parent, stem):
                     parents.append(remember(path, 1048576))

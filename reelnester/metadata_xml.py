@@ -8,6 +8,20 @@ from .tree import require
 _ROOTS = {"movie": "movie", "tvshow": "tvshow", "season": "season", "collection": "set"}
 _FIELDS = ("title", "originaltitle", "plot", "year")
 _LIMIT = 1 << 20
+_OTHER_ART = {
+    "actor",
+    "person",
+    "banner",
+    "fanart",
+    "background",
+    "backdrop",
+    "landscape",
+    "logo",
+    "clearlogo",
+    "clearart",
+    "discart",
+    "episode",
+}
 
 
 class _NFOBuilder(ET.TreeBuilder):
@@ -107,10 +121,14 @@ def artwork(data, season, *, inherited=False):
         for role in ("poster", "thumb"):
             for index, node in enumerate(root.findall(prefix + role), 1):
                 name = f"{prefix}{role}[{index}]"
-                if node.get("aspect", "").strip().lower() not in ("", "poster"):
+                role_type = node.get("type", "").strip().lower()
+                if role_type in _OTHER_ART or node.get("aspect", "").strip().lower() not in (
+                    "",
+                    "poster",
+                ):
                     continue
                 marker = node.get("season")
-                if marker is not None or node.get("type", "").strip().lower() == "season":
+                if marker is not None or role_type == "season":
                     if season is None:
                         continue
                     if not re.fullmatch("[0-9]{1,3}", (marker or "").strip()):

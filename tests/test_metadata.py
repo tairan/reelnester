@@ -261,6 +261,7 @@ class MetadataTests(unittest.TestCase):
             ("Glass Tide (2022)-season-specials-poster.tbn", ZERO),
             ("Glass Tide (2022).Season.01-poster.webp", ONE),
             ("Season01-front.png", ONE),
+            ("season0001-cover.jpg", ONE),
             ("season01-poster2.jpg", ONE),
             ("season01-cover.zh.jpg", ONE),
             ("season01-fanart.jpg", None),
@@ -282,18 +283,39 @@ class MetadataTests(unittest.TestCase):
                 self.assertEqual(self.items()[ONE]["poster"]["action"], "unavailable")
             image.unlink()
 
+    def test_episode_nfo_title_ending_in_a_season_marker_is_not_the_season_nfo(self):
+        for folder in (SHOW, ONE):
+            for stem in ("Rain S01E03 - Season 1", "Rain 1x02 - S01", "02 - Season 1"):
+                base = self.root / folder / stem
+                video = base.with_suffix(".mkv")
+                nfo = base.with_suffix(".nfo")
+                video.touch()
+                nfo.write_text("<episodedetails><season>1</season><episode>2</episode></episodedetails>")
+                with self.subTest(folder=folder, stem=stem):
+                    self.assertEqual(self.items()[ONE]["nfo"]["action"], "add")
+                video.unlink()
+                nfo.unlink()
+
     def test_match_the_video_before_interpreting_art_or_season_words_in_the_episode_title(self):
         for directory in (SHOW, ONE):
             for stem in (
                 "01",
                 "Rain 1x02",
                 "Rain S01E02 - Cover Me",
+                "Rain 1x02 - Front Door",
                 "Rain S01E03 - Season 1",
                 "02. Front Door",
             ):
                 video = self.root / directory / (stem + ".mkv")
                 video.touch()
-                for ext in (".jpg", "-poster.jpg", "-poster-zh.tbn"):
+                for ext in (
+                    ".jpg",
+                    "-poster.jpg",
+                    "-poster-zh.tbn",
+                    "-thumb.jpg",
+                    "-fanart.jpg",
+                    "-banner.jpg",
+                ):
                     with self.subTest(directory=directory, stem=stem, suffix=ext):
                         image = video.with_name(stem + ext)
                         image.touch()
@@ -317,6 +339,11 @@ class MetadataTests(unittest.TestCase):
             ('<thumb src="custom.png"/>', ("keep", "add", "add")),
             ('<thumb locked="1"/><poster>custom.png</poster>', ("locked", "add", "add")),
             ('<poster>custom.png</poster><thumb locked="1"/>', ("locked", "add", "add")),
+            ('<thumb type="banner">x</thumb>', ("add", "add", "add")),
+            ('<thumb type="actor">x</thumb>', ("add", "add", "add")),
+            ('<thumb type="fanart">x</thumb>', ("add", "add", "add")),
+            ('<thumb type=" Banner " season="1">x</thumb>', ("add", "add", "add")),
+            ('<art><thumb type="landscape" locked="1"/></art>', ("add", "add", "add")),
             ('<thumb aspect="banner">x</thumb>', ("add", "add", "add")),
             ("<actor><thumb>person.jpg</thumb></actor>", ("add", "add", "add")),
             (
