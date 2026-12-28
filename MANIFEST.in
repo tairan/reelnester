@@ -2,5 +2,6 @@ global-exclude *
 include .gitignore LICENSE README.md CONTRIBUTING.md SECURITY.md MANIFEST.in mise.toml pyproject.toml
 include .github/workflows/ci.yml tools/build_release.py tools/doctor.py
 include reelnester/tmdb.svg reelnester/*.py tests/*.py examples/*.toml docs/*.md
-global-exclude ._* secret* private* credentials* *.env.*
+global-exclude ._* [Ss][Ee][Cc][Rr][Ee][Tt]* [Pp][Rr][Ii][Vv][Aa][Tt][Ee]*
+global-exclude [Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]* *.[Ee][Nn][Vv].*
 global-exclude *.[Ll][Oo][Cc][Aa][Ll].[Tt][Oo][Mm][Ll]

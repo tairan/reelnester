@@ -80,6 +80,34 @@ def rebuild(dist, tmp, env):
         env=env,
     )
     check(artifacts(fresh)[1] == expected, "rebuilding public source changed an artifact")
+    # Exercise the manifest independently, before the normal export can hide a bad exclusion.
+    sample = tmp / "with-overrides"
+    release.write_tree(sample, sources)
+    for name in (
+        "demo" + ".LoCaL.toml",
+        "SECRET.toml",
+        "Credentials.toml",
+        "Private-config.toml",
+        "homelab.ENV.toml",
+    ):
+        (sample / "examples" / name).write_bytes(b"synthetic = true\n")
+    check(release.collect(sample) == sources, "local configuration entered the public export")
+    raw = tmp / "raw"
+    command(
+        "uv",
+        "build",
+        "--offline",
+        "--no-config",
+        "--sdist",
+        "--python",
+        sys.executable,
+        "--out-dir",
+        raw,
+        cwd=sample,
+        env=env,
+    )
+    archive = next(name for name in expected if name.endswith(".tar.gz"))
+    release.normalize_sdist(raw / archive, tmp / archive, sources)
     for name in expected:
         print(f"{name}: OK")
     return wheel, expected
