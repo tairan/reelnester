@@ -6,26 +6,44 @@ from pathlib import PurePosixPath
 
 from .catalog import title_key, work_titles
 from .quality import DUPLICATES
-from .signals import GENERIC, TYPES, VIDEO, code, context, disc_members, eligible
+from .signals import (
+    CUT,
+    DVD_SUFFIX,
+    EO,
+    GENERIC,
+    ORDER,
+    SE,
+    TYPES,
+    VIDEO,
+    YEAR_RE,
+    code,
+    context,
+    disc_members,
+    download_marker,
+    eligible,
+    names,
+)
+from .subtitle_paths import LABELS as _LABELS
+from .subtitle_paths import SUBDIRS as _SUBDIRS
+from .subtitle_paths import conflicting_labels, subtitle_folder
+from .subtitle_paths import languages as languages
+from .subtitle_paths import subtitle_tags as subtitle_tags
 from .tree import parent, path_key, reserved_path
 
 _SUBS = {".srt", ".ass", ".ssa", ".sub", ".idx", ".smi", ".vtt", ".sup"}
+_PAIR = {".idx", ".sub"}
 _IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".tbn", ".avif"}
 _ART = {"poster", "fanart", "thumb", "banner", "clearart", "clearlogo", "logo", "keyart", "landscape"}
-_SUBDIRS = {"sub", "subs", "subtitles"}
-_LABELS = set(
-    "zh zho chi chs cht cn tw hk hans hant chseng chteng chsengyy en eng english us gb ja jpn jp ko kor "
-    "fr fra fre de deu ger es spa it ita ru rus pt por br ar ara nl nld th tha vi vie hi sdh default "
-    "forced cc 简体 繁体 简中 繁中 简体中文 繁体中文 中文 英文 英语 双语 中英 中英双语 中英字幕 日文 韩文".split()
-)
 _VARIANT = re.compile(r"(?i)(.+[. _-]S\d{2}E\d{2,3})((?:[. _-].*)?[. _-]H\.264)\.1(-[a-z0-9]+)")
+
+
+def _labels(text):
+    return all(s in _LABELS for s in re.split(r"[ ._&+-]", text.casefold()))
 
 
 def release_folder(path):
     """Subtitle subfolders share the release scope of the containing season."""
-    source = PurePosixPath(path)
-    if source.parent.name.casefold() in _SUBDIRS:
-        source = source.parent.parent / source.name
+    source = PurePosixPath(subtitle_folder(path)) / PurePosixPath(path).name
     return context(str(source))[0]
 
 
@@ -38,10 +56,143 @@ def _names(stem, ext):
         if c not in "._-" or not i:
             continue
         tag = stem[i + 1 :]
-        if ext in _SUBS and all(s in _LABELS for s in re.split(r"[._&+-]", tag.casefold())):
+        if ext in _SUBS and _labels(tag):
             yield path_key(stem[:i]), "." + tag
         elif ext in _IMAGES and tag.casefold() in _ART:
             yield path_key(stem[:i]), stem[i:]
+
+
+def _episode_stem(stem, media):
+    """An omitted title, year or season cannot distinguish two copies of one episode."""
+    season, episode, cut, _ = code(stem)
+    marker = SE.search(stem) or EO.search(stem)
+    if not marker and (absolute := next((m for m in ORDER.finditer(stem) if m["number"]), None)):
+        marker, episode, cut = absolute, int(absolute["number"]), absolute.start()
+    if not marker and (number := re.match(r"^(\d{1,3})(?:$|[ ._-])", stem)):
+        marker, episode, cut = number, int(number[1]), 0
+    prefix = stem[:cut]
+    title = title_key(" ".join(names(ORDER.sub("", prefix))))
+    year = YEAR_RE.search(prefix)
+    rest = stem[marker.end() :] if marker else ""
+    rest = YEAR_RE.sub("", DVD_SUFFIX.sub("", ORDER.sub("", rest))).strip(" ._-()[]")
+    if rest and media:
+        titles = _titles(media.get("episode_name"), media.get("episode_en"))
+        if any(title_key(base) in titles for base, _ in _names(rest, ".srt")):
+            rest = ""
+    generic = not CUT.search(prefix) and (not rest or _labels(rest))
+    return episode, (title or None, year[0] if year else None, season), generic
+
+
+def subtitle_sources(rows, *, excluded=(), decisions=None):
+    """Nominate an original video without depending on a planned destination or probe."""
+    excluded = set(excluded)
+    matches, pairs = defaultdict(list), defaultdict(list)
+    branches, files, incomplete = set(), {}, set()
+    editions, raw, known, counts = {}, defaultdict(list), {}, Counter()
+    for src, row in sorted(rows.items()):
+        if (
+            row["kind"] != "file"
+            or row.get("change") == "system"
+            or src in excluded
+            or reserved_path(src)
+        ):
+            continue
+        path = PurePosixPath(src)
+        folder, ext = parent(src), path.suffix.lower()
+        if ext in VIDEO:
+            matches[folder, path_key(path.stem)].append((src, False))
+            branches.update(str(d) for d in path.parents if d.name.casefold() in _SUBDIRS)
+            media = decisions[src].media if decisions and src in decisions else None
+            editions[src] = _episode_stem(path.stem, media)
+            episode = editions[src][0]
+            if episode is not None:
+                raw[folder, episode].append(src)
+                if (variant := _VARIANT.fullmatch(path.stem)) and not code(path.stem)[3]:
+                    matches[folder, path_key("".join(variant.groups()))].append((src, True))
+            if media:
+                known[src] = media["kind"], media["id"], media["season"], media["episode"]
+                counts[folder, known[src]] += 1
+        elif ext in _SUBS:
+            files[src] = path
+            if ext in _PAIR:
+                pairs[folder, path_key(path.stem)].append(src)
+                if row.get("size") == 0:
+                    incomplete.add(path_key(src))
+        elif download_marker(path):
+            incomplete.add(path_key(str(path.with_suffix(""))))
+
+    def contested(video):
+        # Confirmed numbering may differ from the filename for a mapped release.
+        folder = parent(video)
+        if video in known and counts[folder, known[video]] > 1:
+            return True
+        number, fields, _ = editions[video]
+        for other in raw.get((folder, number), ()):
+            if other == video or (video in known and other in known):
+                continue
+            if all(a is None or b is None or a == b for a, b in zip(fields, editions[other][1])):
+                return True
+        return False
+
+    sources = {}
+    for src, path in files.items():
+        folder = subtitle_folder(path)
+        ext = path.suffix.lower()
+        names = list(_names(path.stem, ext))
+        suffix = next((tag for _, tag in names if tag), "")
+        candidates = [
+            (video, variant)
+            for name, _ in names
+            for video, variant in matches.get((folder, name), ())
+            if not variant or parent(src) == folder
+        ]
+        owner, pair = "", ""
+        if any(str(d) in branches for d in path.parents):
+            reason = "字幕子目录包含视频，无法确定归属"
+        elif conflicting_labels(path, suffix):
+            reason = "字幕目录与文件语言或简繁标记冲突"
+        elif len(candidates) != 1:
+            reason = "字幕对应多个视频" if candidates else "未找到同主干视频"
+        else:
+            video, variant = candidates[0]
+            if (editions[video][2] or variant) and contested(video):
+                reason = "同集多个版本，字幕缺少唯一版本标记"
+            else:
+                owner = video
+                reason = (
+                    "同级片名、完整季集号和发行组一致，仅视频 H.264 后多 .1，唯一版本"
+                    if variant
+                    else "视频原名唯一匹配，保留附件类型和语言标记"
+                )
+        if ext in _PAIR:
+            siblings = pairs[parent(src), path_key(path.stem)]
+            if len(siblings) == 2 and all(path_key(p) not in incomplete for p in siblings):
+                other = next(p for p in siblings if p != src)
+                if files[other].suffix.lower() != ext and files[other].stem == path.stem:
+                    pair = other
+            if not pair:
+                reason = "IDX/SUB 缺少唯一且完整的同名配对文件"
+        sources[src] = dict(owner=owner, suffix=suffix, pair=pair, reason=reason)
+    return sources
+
+
+def complete_pairs(proposals, sources):
+    """Keep VobSub files together after all destination and policy checks."""
+    bad = set()
+    for p, entry in proposals.items():
+        if PurePosixPath(p).suffix.lower() not in _PAIR:
+            continue
+        partner = sources[p]["pair"]
+        other = proposals.get(partner)
+        if (
+            not other
+            or other["status"] != entry["status"]
+            or other["related"] != entry["related"]
+            or PurePosixPath(other["target"]).with_suffix("")
+            != PurePosixPath(entry["target"]).with_suffix("")
+        ):
+            bad.update((p, partner))
+    return {p: e for p, e in proposals.items() if p not in bad}
 
 
 def _owner(src, rows, entries):
@@ -135,21 +286,25 @@ def stream_proof(meta, media):
     )
 
 
-def _named(path, row, matches, rows, entries):
+def _named(path, row, matches, rows, entries, caption=None):
     ext = path.suffix.lower()
-    subs = ext in _SUBS and path.parent.name.casefold() in _SUBDIRS
-    folder = path.parent.parent if subs else path.parent
-    candidates = []
-    for base, tail in _names(path.stem, ext):
-        for src, variant in matches.get((str(folder) if folder.parts else "", base), ()):
-            if variant and (ext not in _SUBS or subs):
-                continue
-            if src is None:
-                return  # Conflicting editions share the normalized subtitle stem.
-            candidates.append((src, tail, variant))
-    if len(candidates) != 1:
-        return
-    src, tail, variant = candidates[0]
+    variant = False
+    detail = "视频原名唯一匹配，保留附件类型和语言标记"
+    if ext in _SUBS:
+        if not caption or not caption["owner"]:
+            return
+        src, tail, detail = caption["owner"], caption["suffix"], caption["reason"]
+        stem = path_key(PurePosixPath(src).stem)
+        variant = not any(key == stem for key, _ in _names(path.stem, ext))
+    else:
+        candidates = [
+            (src, tail)
+            for base, tail in _names(path.stem, ext)
+            for src in matches.get((parent(str(path)), base), ())
+        ]
+        if len(candidates) != 1:
+            return
+        src, tail = candidates[0]
     owner = _owner(src, rows, entries)
     # Only an exact file-specific association can follow a secondary copy.
     other = entries.get(src, {})
@@ -163,16 +318,9 @@ def _named(path, row, matches, rows, entries):
     if not owner:
         return
     target = PurePosixPath(owner["target"])
-    if ext in _SUBS and not tail and path_key(target.stem) != path_key(path.stem):
-        # The shared video stem itself can end in a subtitle language tag.
-        tail = next((tag for _, tag in _names(path.stem, ext) if tag), "")
-        if path_key(target.stem).endswith(path_key(tail)):
-            tail = ""
-    detail = (
-        "同级片名、完整季集号和发行组一致，仅视频 H.264 后多 .1，唯一版本"
-        if variant
-        else "视频原名唯一匹配，保留附件类型和语言标记"
-    )
+    if ext in _SUBS and path_key(target.stem) == stem:
+        # A retained video stem can already include one or more language tags.
+        tail = next((suffix for base, suffix in _names(path.stem, ext) if base == stem), tail)
     if ext == ".nfo":
         meta, media = row.get("nfo") or {}, owner.get("media") or {}
         if meta.get("type") not in ("episodedetails", "movie"):
@@ -183,7 +331,7 @@ def _named(path, row, matches, rows, entries):
             detail = stream_proof(meta, media)
             if not detail:
                 return
-    dest = target.parent / path.parent.name if subs else target.parent
+    dest = target.parent / path.parent.relative_to(PurePosixPath(src).parent)
     name = target.stem + tail + path.suffix
     return str(dest / name), src, detail
 
@@ -266,11 +414,12 @@ def propose(rows, entries):
     return resolve_companions(rows, entries)[0]
 
 
-def resolve_companions(rows, entries, *, excluded=()):
+def resolve_companions(rows, entries, *, excluded=(), sources=None, blocked=()):
     """Keep file-specific bindings even when their destinations are unsafe."""
     matches, groups, metadata = defaultdict(list), defaultdict(list), defaultdict(list)
     discs = disc_members(rows)
-    variants, versions = [], Counter()
+    if sources is None:
+        sources = subtitle_sources(rows, excluded=discs)
     files = []
     for p, row in sorted(rows.items()):
         if row["kind"] != "file" or row.get("change") == "system":
@@ -285,20 +434,11 @@ def resolve_companions(rows, entries, *, excluded=()):
         ext = path.suffix.lower()
         if ext in VIDEO:
             folder = parent(p)
-            matches[folder, path_key(path.stem)].append((p, False))
+            matches[folder, path_key(path.stem)].append(p)
             for d in path.parents[:-1]:
                 groups[str(d)].append(p)
-            episode = re.match(r"(?i)(.+[. _-]S\d{2}E\d{2,3})(?=[. _-]|$)", path.stem)
-            if episode:
-                versions[folder, path_key(episode[1])] += 1
-                match = _VARIANT.fullmatch(path.stem)
-                if match and not code(path.stem)[3]:
-                    variants.append((folder, p, match))
         elif ext in _SUBS | _IMAGES | {".nfo"} and eligible(p, row):
             files.append((p, path, row))
-    for folder, p, match in variants:
-        unique = versions[folder, path_key(match[1])] == 1
-        matches[folder, path_key("".join(match.groups()))].append((p if unique else None, True))
 
     occupied = {path_key(p): p if row["kind"] == "dir" else None for p, row in rows.items()}
     # A complete plan may already contain this attachment's own proposal.
@@ -321,12 +461,14 @@ def resolve_companions(rows, entries, *, excluded=()):
         ):
             proposal = _group(path, row, groups.get(folder), metadata.get(folder, ()), rows, entries)
         else:
-            proposal = _named(path, row, matches, rows, entries)
+            proposal = _named(path, row, matches, rows, entries, sources.get(p))
         if not proposal:
             continue
         dst, related, evidence = proposal
         if related:
             owners[p] = related
+        if p in blocked:
+            continue
         if path_key(p) == path_key(dst) and parent(p) == parent(dst):
             dst = p
         if reserved.get(path_key(dst), set()) - {p}:
@@ -351,4 +493,5 @@ def resolve_companions(rows, entries, *, excluded=()):
                 status="duplicate", winner=entries[related]["winner"], reason="随对应视频保留副本"
             )
         counts[path_key(dst)] += 1
-    return {p: e for p, e in results.items() if counts[path_key(e["target"])] == 1}, owners
+    unique = {p: e for p, e in results.items() if counts[path_key(e["target"])] == 1}
+    return complete_pairs(unique, sources), owners

@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import alignment, content, inventory, layout, probe, repository
+from . import alignment, content, inventory, layout, probe, repository, subtitles
 from .catalog import Catalog, check_references, existing, fingerprint, work_key
 from .config import Settings
 from .io import read, write, write_text
@@ -116,19 +116,17 @@ def collect(index, settings: Settings, online=False, *, prior=None, inherited=No
     bundle = _bundle(index, streams, catalog, aliases, corrections, store, settings.web, orders)
     if settings.best_version:
         bundle["quality"] = _measure_versions(index, bundle, catalog, settings, root)
-    if settings.compare_content:
+    if settings.compare_content or settings.check_subtitles:
         source = settings.source
         require(inventory.verify(index, source)["ok"], "source changed before content comparison")
         root = settings.probe_root or Path(source.root)
+        native = not source.host and str(root) == source.root
         signals = extract(rows, streams, orders=orders)
-        bundle["content"] = content.collect(
-            index,
-            signals,
-            resolve(signals, bundle["facts"]),
-            catalog,
-            root,
-            native=not source.host and str(root) == source.root,
-        )
+        decisions = resolve(signals, bundle["facts"])
+        if settings.compare_content:
+            bundle["content"] = content.collect(index, signals, decisions, catalog, root, native=native)
+        if settings.check_subtitles:
+            bundle["subtitles"] = subtitles.collect(index, root, native=native, decisions=decisions)
     return bundle, dict(store.stats)
 
 
@@ -152,6 +150,7 @@ def calculate(index, bundle):
         evidence_id=digest(bundle),
         quality=quality,
         content=content.evaluate(index, bundle["content"]) if "content" in bundle else None,
+        subtitles=subtitles.evaluate(index, bundle["subtitles"]) if "subtitles" in bundle else None,
         review_hints=bundle.get("review_hints"),
         corrections=bundle["facts"]["corrections"],
         works=bundle["facts"]["works"],
@@ -206,12 +205,9 @@ def _replay(index, bundle, settings):
     if "identity_policy" not in bundle:
         # Older inputs still have to reproduce every decision and export exactly.
         del replay["identity_policy"]
-    if "content" in bundle:
-        replay["content"] = bundle["content"]
-    if "quality" in bundle:
-        replay["quality"] = bundle["quality"]
-    if "review_hints" in bundle:
-        replay["review_hints"] = bundle["review_hints"]
+    for key in ("content", "quality", "review_hints", "subtitles"):
+        if key in bundle:
+            replay[key] = bundle[key]
     require(
         digest(replay) == digest(bundle),
         "offline evidence differs from frozen acquisition, use the original version or run all again",
@@ -291,6 +287,8 @@ def _projected(result, bundle, settings):
     hints = prior_targets(result.plan, after["rows"], bundle.get("review_hints", {}))
     if hints:
         projected["review_hints"] = hints
+    if "subtitles" in bundle:
+        projected["subtitles"] = subtitles.project(bundle["subtitles"], target)
     if "content" in bundle:
         projected["content"] = content.project(bundle["content"], target)
     if "quality" in bundle:

@@ -66,6 +66,10 @@ run = "python -m reelnester verify"
 description = "Audit existing archives and preview manual repairs offline"
 run = "python -m reelnester audit"
 
+[tasks.subtitle-copy]
+description = "Export one reviewed fixed offset as a separate SRT outside the library"
+run = "python -m reelnester subtitle-copy"
+
 [tasks.preflight]
 description = "Validate the live source and print the execution fingerprint"
 run = "python -m reelnester preflight"

@@ -25,6 +25,18 @@ def disc_rows(*files, dirs=()):
 
 
 class DiscTests(unittest.TestCase):
+    def test_hold_whole_disc_when_subtitle_pair_is_incomplete(self):
+        for folder in ("", "Subs/"):
+            stem = folder + "Aurora (2020).en"
+            for ext in (".idx", ".sub"):
+                group = discover(disc_rows(*BD, "movie.nfo", stem + ext))[0]
+                self.assertIsNone(group.work)
+            paired = discover(disc_rows(*BD, "movie.nfo", stem + ".idx", stem + ".sub"))[0]
+            self.assertEqual(paired.work["id"], 71)
+            rows = disc_rows(*BD, "movie.nfo", stem + ".idx", stem + ".sub")
+            rows[ROOT + "/" + stem + ".sub"]["size"] = 0
+            self.assertIsNone(discover(rows)[0].work)
+
     def test_entry_point_preserves_structure_roles_and_real_empty_directories(self):
         roles = {
             BD[0]: "main",

@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from pathlib import PurePosixPath as Path
 
 from . import disc_layout
-from .companions import release_folder, resolve_companions
+from .companions import _PAIR, complete_pairs, release_folder, resolve_companions, subtitle_sources
 from .discs import discover
 from .layout import component, incomplete_members, videos
 from .projection import validate
@@ -107,18 +107,40 @@ def _withdraw(selections, blocked):
     return withdrawn
 
 
-def _attachments(rows, entries, proposals, excluded):
+def _subtitle_blocks(sources, subtitles):
+    """Content evidence may veto an association, never choose another owner."""
+    blocked = {}
+    for path, check in (subtitles or {}).get("external", {}).items():
+        if path not in sources:
+            continue
+        reason = check.get("reason") or "字幕内容待核实"
+        if check.get("owner") != sources[path]["owner"]:
+            blocked[path] = "字幕检查与当前视频归属不一致，" + reason
+        elif check.get("block"):
+            blocked[path] = reason
+    for path, reason in list(blocked.items()):
+        if partner := sources[path]["pair"]:
+            blocked.setdefault(partner, "配对字幕需一起复核，" + reason)
+    return blocked
+
+
+def _attachments(rows, entries, proposals, excluded, sources, blocked):
     attachments, owners = resolve_companions(
         rows,
         {p: e for p, e in entries.items() if e["kind"] == "file" and Path(p).suffix.lower() in VIDEO},
         excluded=excluded,
+        sources=sources,
+        blocked=blocked,
     )
     conflicts = _conflicts(rows, {**proposals, **attachments})
-    return {p: e for p, e in attachments.items() if p not in conflicts}, owners
+    safe = {p: e for p, e in attachments.items() if p not in conflicts}
+    return complete_pairs(safe, sources), owners
 
 
-def _assemble(rows, signals, decisions, catalog, quality, discs):
-    excluded = discs | incomplete_members(rows) if quality is not None else discs
+def _assemble(rows, signals, decisions, catalog, quality, discs, subtitles):
+    excluded = discs | incomplete_members(rows, subtitles_only=quality is None and subtitles is None)
+    sources = subtitle_sources(rows, excluded=discs, decisions=decisions)
+    blocks = _subtitle_blocks(sources, subtitles)
     proposals, held, selections = videos(
         rows,
         signals,
@@ -147,7 +169,7 @@ def _assemble(rows, signals, decisions, catalog, quality, discs):
             entries[p] = _pending(p, "附件或其他资源缺少唯一关联")
         else:
             entries[p] = _protected(p, row)
-    attachments, owners = _attachments(rows, entries, proposals, excluded)
+    attachments, owners = _attachments(rows, entries, proposals, excluded, sources, blocks)
     rejected = {owner for p, owner in owners.items() if p not in attachments}
     withdrawn = _withdraw(selections, rejected)
     if withdrawn:
@@ -159,10 +181,24 @@ def _assemble(rows, signals, decisions, catalog, quality, discs):
             )
         # Work-level artwork also depends on the original set of confirmed videos.
         affected = {p for p, owner in owners.items() if owner in withdrawn}
-        attachments, _ = _attachments(rows, entries, proposals, excluded | affected)
+        attachments, _ = _attachments(rows, entries, proposals, excluded | affected, sources, blocks)
         for p in affected:
             entries[p] = _pending(p, reason)
     entries.update(attachments)
+    for p, source in sources.items():
+        if p in excluded or entries[p]["status"] != "review":
+            continue
+        pair = Path(p).suffix.lower() in _PAIR
+        if pair or p in blocks:
+            why = "IDX/SUB 配对字幕无法安全地一起归档" if source["pair"] else source["reason"]
+            check = (subtitles or {}).get("external", {}).get(p, {})
+            stay = pair or check.get("status") != "unbound" or bool(source["owner"])
+            entries[p] = _pending(p, blocks.get(p, why), (source["reason"],), stay=stay)
+        elif not source["owner"]:
+            entries[p]["reason"] = source["reason"]
+        # An unchanged in-place hold can lose its owner when the video is archived.
+        if rows[p]["change"] == "pending":
+            entries[p]["target"] = p
     # New arrivals sometimes have the same path as an older review item.
     # Use a stable, distinct review root and preserve the full relative name.
     occupied = {path_key(p) for p in rows}
@@ -202,11 +238,12 @@ def plan_library(
     corrections=None,
     works=None,
     orders=(),
+    subtitles=None,
 ):
     rows = index["rows"]
     groups = discover(rows)
     discs = {p for group in groups for p in group.members.keys() | group.guarded}
-    entries, selections = _assemble(rows, signals, decisions, catalog, quality, discs)
+    entries, selections = _assemble(rows, signals, decisions, catalog, quality, discs, subtitles)
     # A held release must not lose its folder-bound numbering on the next scan.
     if orders:
         folders = {o["folder"] for o in orders}
@@ -258,6 +295,8 @@ def plan_library(
         plan["content"] = content
         stats["content_pairs"] = len(content["pairs"])
         stats["content_limited"] = content["limited"]
+    if subtitles is not None:
+        plan["subtitles"] = subtitles
     validate(index, plan)
     plan["plan_id"] = digest(plan)
     return plan, dict(plan_id=plan["plan_id"], items=review)

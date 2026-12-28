@@ -4,6 +4,7 @@ from collections import defaultdict
 from pathlib import PurePosixPath as Path
 
 from .catalog import fingerprint
+from .companions import _SUBS, subtitle_folder
 from .signals import VIDEO, code
 from .tree import parent
 
@@ -17,10 +18,8 @@ def _nearby(entries):
 
 
 def _candidates(src, nearby):
-    folder = Path(src).parent
-    if folder.name.casefold() in {"subs", "subtitles", "sub"}:
-        folder = folder.parent
-    siblings = nearby.get(str(folder) if folder.parts else "", ())
+    folder = subtitle_folder(src) if Path(src).suffix.casefold() in _SUBS else parent(src)
+    siblings = nearby.get(folder, ())
     season, number, _, multiple = code(Path(src).stem)
     candidates = set()
     for entry in siblings:

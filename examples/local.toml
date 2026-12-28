@@ -8,6 +8,8 @@ web = false
 # best_version = true
 # Optional read-only file and audio/video comparison. SSH requires probe_root.
 # compare_content = true
+# Inspect local subtitle tracks and hold proven mismatches. SSH requires probe_root.
+# check_subtitles = true
 
 # Optional inputs. Use reviewed snapshots from this same source only.
 # baseline_scan = "an-actual-scan-id"

@@ -48,6 +48,12 @@ def parser():
         if name in ("fetch", "all"):
             cmd.add_argument("--orders", help="local JSON release orders by series and folder")
             cmd.add_argument(
+                "--check-subtitles",
+                default=None,
+                action="store_true",
+                help="check external subtitles against embedded text tracks and hold mismatches",
+            )
+            cmd.add_argument(
                 "--compare-content",
                 default=None,
                 action="store_true",
@@ -90,6 +96,10 @@ def parser():
             cmd.add_argument("--fingerprint", required=True, help="full fingerprint from preflight")
         if name in {"status", "resume", "rollback"}:
             cmd.add_argument("--run-id", required=name != "status", help="journal run ID")
+    copy = commands.add_parser("subtitle-copy", help="export one reviewed offset as a separate SRT")
+    copy.add_argument("--config", type=Path, required=True)
+    copy.add_argument("--plan-id", required=True, help="full verified preview ID")
+    copy.add_argument("--path", required=True, help="exact relative path of the original SRT")
     return app
 
 
@@ -99,6 +109,10 @@ def main(argv=None):
     try:
         if command == "demo":
             result = run("all", prepare(args["state"]))
+        elif command == "subtitle-copy":
+            from .subtitles import export_copy
+
+            result = export_copy(configure(args.pop("config")), **args)
         elif command == "audit":
             from . import audit
 

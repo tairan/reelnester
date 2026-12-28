@@ -265,6 +265,94 @@ _COMPARE_CSS = """
 """
 
 
+_CAPTIONS = {
+    "unbound": "归属未明",
+    "unpaired": "缺少配对",
+    "changed": "读取失败",
+    "aligned": "抽验同步",
+    "fixed_offset": "固定偏移",
+    "drift": "逐渐漂移",
+    "different_cut": "疑似不同剪辑",
+    "language": "语言冲突",
+    "outside": "超出片长",
+    "insufficient": "证据不足",
+    "unsupported": "未验证时间轴",
+}
+
+
+def _clock(ms):
+    minutes, seconds = divmod(ms, 60_000)
+    return f"{minutes // 60:02}:{minutes % 60:02}:{seconds // 1000:02}.{seconds % 1000:03}"
+
+
+def _caption(path, record, entries):
+    from .subtitles import can_export
+
+    timing = []
+    if "reference" in record:
+        timing.append(f"内封轨 #{record['reference']} · {record['anchors']} 个唯一对白锚点")
+    if record.get("sample"):
+        if record["status"] == "drift":
+            timing.append(f"首尾漂移 {record['drift_ms']:+} ms")
+        timing.append("以下为三处外挂与内封时刻，正值表示外挂需延后。")
+        for sample in record["sample"]:
+            start, delta = sample["start_ms"], sample["offset_ms"]
+            timing.append(f"{_clock(start)} → {_clock(start + delta)}　{delta:+} ms")
+    if can_export(record, entries):
+        timing.extend(
+            [
+                f"可另存 SRT 副本，统一平移 {record['offset_ms']:+} ms，最大残差 {record['residual_ms']} ms。",
+                "核实后用 subtitle-copy 指定本页计划标识和上方原路径。可在播放器中随时切回原件。",
+            ]
+        )
+    bits = [record["tags"] or "无语言标签"]
+    if "encoding" in record:
+        bits.extend((record["encoding"], f"{record['cue_count']} 条"))
+    lines = [record["reason"], *timing]
+    rows = []
+    for line in lines:
+        attr = ' class="cue"' if " → " in line else ""
+        rows.append(f"<p{attr}>{_text(line)}</p>")
+    owner = _path(record["owner"], "候选") if record["owner"] else ""
+    partner = _path(record["pair"], "配对") if record["pair"] else ""
+    return (
+        '<details class="pair caption-check"><summary>'
+        f"<strong>{_CAPTIONS[record['status']]}</strong> · {_text(' · '.join(bits))}"
+        f"{_path(path, '外挂')}{owner}{partner}</summary>" + "".join(rows) + "</details>"
+    )
+
+
+def _subtitle_panel(plan):
+    data = plan.get("subtitles")
+    if data is None:
+        return ""
+    videos, files = data["videos"], data["external"]
+    tracks = sum(len(v["tracks"]) for v in videos.values())
+    summary = f"字幕核对　{len(files)} 份外挂 · {tracks} 条内封轨"
+    parts = [
+        f'<details class="panel compare subtitles"><summary>{summary}</summary>',
+        '<p class="hint">按版本原名确认归属。仅比较同语言、同角色的唯一文字轨。未验证的字幕仍需试听。</p>',
+    ]
+    for p, record in sorted(files.items(), key=lambda item: (not item[1]["block"], item[0])):
+        parts.append(_caption(p, record, plan["entries"]))
+    for path, video in sorted(videos.items()):
+        parts.append(
+            '<details class="pair"><summary>'
+            f"<strong>内封轨 · {len(video['tracks'])}</strong>　{_text(video['reason'])}"
+            f"{_path(path, '视频')}</summary>"
+        )
+        for t in video["tracks"]:
+            roles = [
+                label
+                for key, label in [("default", "默认"), ("forced", "强制"), ("sdh", "听障")]
+                if t[key]
+            ]
+            bits = [f"#{t['index']}", t["language"], t["codec"], *roles, t["reason"]]
+            parts.append(f"<p>{_text(' · '.join(bits))}</p>")
+        parts.append("</details>")
+    return "".join(parts) + "</details>"
+
+
 def _policy(source):
     return "'sha256-" + b64encode(sha256(source.encode()).digest()).decode() + "'"
 
@@ -276,8 +364,10 @@ def render(plan, review) -> str:
     items = review["items"]
     entries = plan["entries"]
     count_note = "原盘与多盘套装按组计" if any("disc" in e for e in items.values()) else "视频与附件合计"
-    comparison = _comparison_panel(plan.get("content"))
+    comparison = _comparison_panel(plan.get("content")) + _subtitle_panel(plan)
     css = _CSS + (_COMPARE_CSS if comparison else "")
+    if "subtitles" in plan:
+        css += ".caption-check .cue{font-variant-numeric:tabular-nums;font-size:clamp(12px,3.7vw,14px)}"
     groups = plan.get("selections", {})
     versions, alternatives = _versions(entries, groups)
     version_tab = ""

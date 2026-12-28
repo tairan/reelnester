@@ -7,9 +7,11 @@ from itertools import count
 from pathlib import PurePosixPath as Path
 
 from .catalog import work_key
-from .companions import _IMAGES, _SUBDIRS, _SUBS, _names
+from .companions import _IMAGES, _SUBS, _names, subtitle_folder
 from .quality import DUPLICATES, choose, summary
 from .signals import TYPES, VIDEO, code, disc_members
+from .signals import download_marker as download_marker
+from .signals import unfinished_stem as unfinished_stem
 from .tree import digest, norm, parent, path_key, reserved_path
 
 
@@ -245,20 +247,7 @@ def canonical_incumbent(path, root, season, number):
     )
 
 
-_UNFINISHED = re.compile(r"(?i)[._ -](?:partial|incomplete|truncated|downloading|下载中|未完成)$")
-_DOWNLOAD_SUFFIXES = {".aria2", ".!qb", ".part", ".crdownload", ".xltd"}
-
-
-def download_marker(item):
-    """Recognize downloader sidecars and temporary extensions after a complete filename."""
-    return item.suffix.casefold() in _DOWNLOAD_SUFFIXES or bool(_UNFINISHED.fullmatch(item.suffix))
-
-
-def unfinished_stem(item):
-    return bool(_UNFINISHED.search(item.stem))
-
-
-def incomplete_members(rows):
+def incomplete_members(rows, *, subtitles_only=False):
     """Exclude partial downloads and keep matching file-specific companions in place."""
     held = set()
     stems = set()
@@ -269,14 +258,17 @@ def incomplete_members(rows):
         item = Path(p)
         marker = download_marker(item)
         video = item.with_suffix("") if marker else item
-        if video.suffix.casefold() not in VIDEO:
+        if marker and video.suffix.casefold() in _SUBS:
+            held.add(p)
+            marked.add(path_key(str(video)))
+        if subtitles_only or video.suffix.casefold() not in VIDEO:
             continue
         if marker or row.get("size") == 0 or unfinished_stem(video):
             held.add(p)
             if marker:
                 marked.add(path_key(str(video)))
             stems.add((path_key(parent(str(video))), path_key(video.stem)))
-    if stems:
+    if stems or marked:
         for p, row in rows.items():
             if row["kind"] != "file":
                 continue
@@ -287,9 +279,7 @@ def incomplete_members(rows):
             ext = item.suffix.casefold()
             if ext not in _SUBS and ext not in _IMAGES and ext != ".nfo":
                 continue
-            folder = parent(p)
-            if ext in _SUBS and item.parent.name.casefold() in _SUBDIRS:
-                folder = parent(folder)
+            folder = subtitle_folder(item) if ext in _SUBS else parent(p)
             if any((path_key(folder), base) in stems for base, _ in _names(item.stem, ext)):
                 held.add(p)
     return held
@@ -375,8 +365,8 @@ def _reserved_tags(rows):
         match = re.match(r"(.+ \[(?:main|copy)-[0-9a-f]{10}(?:-\d+)?\])(?:$|[._-])", item.name)
         if match:
             reserved.add(str(item.parent / match[1]))
-            if item.parent.name in _SUBDIRS:
-                reserved.add(str(item.parent.parent / match[1]))
+            if item.suffix in _SUBS:
+                reserved.add(str(Path(subtitle_folder(item)) / match[1]))
     return reserved
 
 
