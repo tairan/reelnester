@@ -106,6 +106,19 @@ def parser():
     idx.add_argument("--batch", type=int, help="require this change batch number")
     idx.add_argument("--after", type=int, help="continue after this sequence in --batch")
     idx.add_argument("--limit", type=int, help="page size, 1 to 1000")
+    deliveries = commands.add_parser(
+        "arrivals", help="preview stable incoming groups or run an enabled policy"
+    )
+    deliveries.add_argument("--config", required=True, type=Path, help="intake root and local state")
+    deliveries.add_argument("--policy", required=True, type=Path, help="destination and transfer policy")
+    deliveries.add_argument(
+        "--online", action="store_true", help="allow metadata searches on cache miss"
+    )
+    action = deliveries.add_mutually_exclusive_group()
+    action.add_argument("--run", action="store_true", help="apply and retry confirmed groups if enabled")
+    action.add_argument("--pause", action="store_true", help="pause before the next group")
+    action.add_argument("--resume", action="store_true", help="lift pause without starting work")
+    action.add_argument("--status", action="store_true", help="list the local job journal")
     meta = commands.add_parser("metadata", help="preview or export missing NFO files and posters")
     meta.add_argument("--config", required=True, type=Path)
     meta.add_argument("--targets", required=True, type=Path, help="local JSON folder and ID mapping")
@@ -131,6 +144,10 @@ def main(argv=None):
 
             settings = index_settings(args.pop("config"), changes=args["changes"])
             result = index.command(settings, **args)
+        elif command == "arrivals":
+            from . import arrivals
+
+            result = arrivals.command(configure(args.pop("config")), **args)
         elif command == "metadata":
             from . import metadata
 

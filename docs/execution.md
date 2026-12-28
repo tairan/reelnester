@@ -1,6 +1,6 @@
 # 执行与恢复
 
-`preview`、`dry-run` 和 `verify` 只写本地报告。仅 `apply`、`resume` 和 `rollback` 会改变媒体路径。下面的 `FINGERPRINT` 和 `RUN_ID` 分别代表预检返回的完整指纹和日志返回的批次编号。
+`preview`、`dry-run` 和 `verify` 只写本地报告。本页的手动流程中，`apply`、`resume` 和 `rollback` 会改变媒体路径。下面的 `FINGERPRINT` 和 `RUN_ID` 分别代表预检返回的完整指纹和日志返回的批次编号。[自动收件](arrivals.md)有独立的配置、执行授权和恢复日志。
 
 ## 环境要求
 

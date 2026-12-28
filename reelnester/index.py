@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import index_walk, inventory
+from .io import check_database
 from .signals import VIDEO
 from .tree import digest, path_key, require, reserved_path
 
@@ -36,13 +37,7 @@ def _open(settings, *, existing):
     else:
         settings.check()
     path = folder / "library.sqlite"
-    for suffix in ("", "-journal", "-wal", "-shm"):
-        name = path.with_name(path.name + suffix)
-        require(
-            not name.is_symlink()
-            and (not name.exists() or (name.is_file() and name.stat().st_nlink == 1)),
-            "unsafe index path",
-        )
+    check_database(path, "index")
     if existing:
         require(path.is_file(), "no reconciled index")
     else:

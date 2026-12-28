@@ -7,6 +7,19 @@ import os
 import tempfile
 from pathlib import Path
 
+from .tree import require
+
+
+def check_database(path: Path, label: str) -> None:
+    """SQLite can create or update side files in addition to its main file."""
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        name = path.with_name(path.name + suffix)
+        require(
+            not name.is_symlink()
+            and (not name.exists() or (name.is_file() and name.stat().st_nlink == 1)),
+            f"unsafe {label} path",
+        )
+
 
 def read(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))

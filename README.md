@@ -1,6 +1,6 @@
 # ReelNester
 
-把本地或 NAS 上的电影、剧集和附件整理到可复核的目录中。ReelNester 先记录整棵目录树，再核实作品和季集、比较同版本质量、分配路径。**预览不改动媒体。正式移动需要单独指定预检指纹。**
+把本地或 NAS 上的电影、剧集和附件整理到可复核的目录中。ReelNester 先记录整棵目录树，再核实作品和季集、比较同版本质量、分配路径。**预览不改动媒体。手动移动需要预检指纹，[自动收件](docs/arrivals.md)需要同时启用策略和指定 `--run`。**
 
 [English quick start](docs/quickstart.md) · [使用指南](docs/usage.md) · [执行与恢复](docs/execution.md) · [模块设计](docs/architecture.md) · [贡献指南](CONTRIBUTING.md)
 
@@ -57,6 +57,7 @@ mise run preview -- --config ./library.toml --online
 | 完整开发检查、独立执行演练 | `mise run check`、`mise run smoke` |
 | [量化验收与故障演练](docs/benchmark.md) | `mise run benchmark` |
 | [大规模目录对账](docs/index.md) | `mise run index -- --config ./library.toml`，加 `--changes` 查看最近一批差异 |
+| [预览已到齐的新文件](docs/arrivals.md) | `mise run arrivals -- --config ./intake.toml --policy ./arrivals.toml` |
 | 分步准备清单 | `mise run scan`、`mise run fetch`、`mise run dry-run`、`mise run verify` |
 | [审计已有归档](docs/audit.md) | `mise run audit -- --config ./library.toml`，打开状态目录中的 `audit/review.txt` |
 | [预览 NFO 和海报补全](docs/metadata.md) | `mise run metadata -- --config ./library.toml --targets ./targets.json`，按输出的路径查看离线预览 |
