@@ -37,7 +37,7 @@ def release_orders(settings):
     return orders
 
 
-def _bundle(index, streams, catalog, aliases, corrections, store, web, orders=None):
+def _bundle(index, streams, catalog, aliases, corrections, store, web, orders=None, *, naming=""):
     signals = extract(index["rows"], streams, orders=orders or ())
     facts = acquire(
         signals, store, catalog, aliases=aliases, corrections=corrections, web=web, orders=orders
@@ -45,7 +45,7 @@ def _bundle(index, streams, catalog, aliases, corrections, store, web, orders=No
     if corrections:
         facts["corrections"] = active_corrections(signals, corrections, index["rows"])
     queries = [dict(key=list(k), cache=cache_name(k), error=e) for k, e in store.queries().items()]
-    return dict(
+    bundle = dict(
         schema=1,
         identity_policy=IDENTITY_POLICY,
         scan_id=index["scan_id"],
@@ -56,6 +56,10 @@ def _bundle(index, streams, catalog, aliases, corrections, store, web, orders=No
         facts=facts,
         queries=queries,
     )
+    # Preserve the old evidence and plan digests for libraries without a preset.
+    if naming:
+        bundle["naming"] = naming
+    return bundle
 
 
 def _measure_versions(index, bundle, catalog, settings, root):
@@ -64,7 +68,7 @@ def _measure_versions(index, bundle, catalog, settings, root):
     decisions = resolve(signals, bundle["facts"])
     competing = [
         group
-        for group in layout.groups(rows, decisions, catalog, best=True)
+        for group in layout.groups(rows, decisions, catalog, best=True, naming=settings.naming)
         if not group.blocked and len(group.members) > 1
     ]
     paths = [p for group in competing for p in group.members]
@@ -113,7 +117,17 @@ def collect(index, settings: Settings, online=False, *, prior=None, inherited=No
         legacy_dir=settings.legacy_cache,
         sops_file=settings.sops_file,
     )
-    bundle = _bundle(index, streams, catalog, aliases, corrections, store, settings.web, orders)
+    bundle = _bundle(
+        index,
+        streams,
+        catalog,
+        aliases,
+        corrections,
+        store,
+        settings.web,
+        orders,
+        naming=settings.naming,
+    )
     if settings.best_version:
         bundle["quality"] = _measure_versions(index, bundle, catalog, settings, root)
     if settings.compare_content or settings.check_subtitles:
@@ -124,7 +138,9 @@ def collect(index, settings: Settings, online=False, *, prior=None, inherited=No
         signals = extract(rows, streams, orders=orders)
         decisions = resolve(signals, bundle["facts"])
         if settings.compare_content:
-            bundle["content"] = content.collect(index, signals, decisions, catalog, root, native=native)
+            bundle["content"] = content.collect(
+                index, signals, decisions, catalog, root, native=native, naming=settings.naming
+            )
         if settings.check_subtitles:
             bundle["subtitles"] = subtitles.collect(index, root, native=native, decisions=decisions)
     return bundle, dict(store.stats)
@@ -148,6 +164,7 @@ def calculate(index, bundle):
         decisions,
         catalog,
         evidence_id=digest(bundle),
+        naming=bundle.get("naming", ""),
         quality=quality,
         content=content.evaluate(index, bundle["content"]) if "content" in bundle else None,
         subtitles=subtitles.evaluate(index, bundle["subtitles"]) if "subtitles" in bundle else None,
@@ -201,6 +218,7 @@ def _replay(index, bundle, settings):
         _offline(settings, bundle),
         bundle["web"],
         bundle["facts"].get("orders"),
+        naming=bundle.get("naming", ""),
     )
     if "identity_policy" not in bundle:
         # Older inputs still have to reproduce every decision and export exactly.
@@ -283,6 +301,7 @@ def _projected(result, bundle, settings):
         _offline(settings, bundle),
         bundle["web"],
         bundle["facts"].get("orders"),
+        naming=bundle.get("naming", ""),
     )
     hints = prior_targets(result.plan, after["rows"], bundle.get("review_hints", {}))
     if hints:

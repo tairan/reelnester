@@ -104,6 +104,7 @@ def _prepare(db, settings):
         ),
         "aliases or corrections changed, regenerate preview",
     )
+    require(settings.naming == bundle.get("naming", ""), "naming preset changed, regenerate preview")
     require(settings.best_version == ("quality" in bundle), "version policy changed, regenerate preview")
     require(
         settings.check_subtitles == ("subtitles" in bundle),

@@ -50,6 +50,10 @@ run = "python -m reelnester index"
 description = "Preview stable deliveries or run an explicitly enabled transfer policy"
 run = "python -m reelnester arrivals"
 
+[tasks.refresh]
+description = "Preview server notifications or explicitly request a scan after verified arrivals"
+run = "python -m reelnester refresh"
+
 [tasks.scan]
 description = "Save a recursive inventory without moving media"
 run = "python -m reelnester scan"

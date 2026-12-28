@@ -8,11 +8,15 @@ from pathlib import PurePosixPath as Path
 
 from .catalog import work_key
 from .companions import _IMAGES, _SUBS, _names, subtitle_folder
+from .naming import TAGS, work_label
 from .quality import DUPLICATES, choose, summary
 from .signals import TYPES, VIDEO, code, disc_members
 from .signals import download_marker as download_marker
 from .signals import unfinished_stem as unfinished_stem
 from .tree import digest, norm, parent, path_key, reserved_path
+from .versions import EDITS as _EDITS
+from .versions import VERSION_MARKERS
+from .versions import markers as _markers
 
 
 def component(text, limit=180):
@@ -39,37 +43,15 @@ def _resolution(signal):
     return ""
 
 
-VERSION_MARKERS = (
-    (r"DV|DOVI|Dolby[ .-]?Vision", "DV"),
-    (r"HDR10\+", "HDR10+"),
-    (r"HDR10(?!\+)", "HDR10"),
-    (r"HDR", "HDR"),
-    (r"SDR", "SDR"),
-    (r"DVDScr", "DVDScr"),
-    (r"EXTENDED|加长版", "Extended"),
-    (r"Director(?:['’]?s)?[ .-]?Cut|导演剪辑版", "Director Cut"),
-    (r"UNCUT", "Uncut"),
-    (r"THEATRICAL|院线版", "Theatrical"),
-    (r"FINAL[ .-]?CUT|终极剪辑版", "Final Cut"),
-    (r"NC-17", "NC-17"),
-    (r"HQCAM|CAMRip", "CAM"),
-    (r"REMUX", "REMUX"),
-    (r"国粤双语", "国粤双语"),
-    (r"国语", "国语"),
-)
-
-
-def _markers(path):
-    stem = Path(path).stem
-    return [
-        label
-        for pattern, label in VERSION_MARKERS
-        if re.search(rf"(?i)(?<![a-z0-9])(?:{pattern})(?![a-z0-9])", stem)
-    ]
-
-
-def _labelled_resolution(path):
-    matches = set(re.findall(r"(?i)\[(720p|1080p|2160p)(?=\]| )", Path(path).stem.lower()))
+def _labelled_resolution(path, naming):
+    if not naming:
+        matches = set(re.findall(r"(?i)\[(720p|1080p|2160p)(?=\]| )", Path(path).stem.lower()))
+        return next(iter(matches)) if len(matches) == 1 else ""
+    matches = {
+        match[1].lower()
+        for label in _archived_labels(path, naming)
+        if (match := re.match(r"(?i)(720p|1080p|2160p)(?: |$)", label))
+    }
     return next(iter(matches)) if len(matches) == 1 else ""
 
 
@@ -81,14 +63,15 @@ def _slot(m):
     return _identity(m), m["season"], m["episode"]
 
 
-def _default_root(media, paths):
+def _default_root(media, paths, naming):
     category = "TV Shows" if media["kind"] == "tv" else "Movies"
     if all("Anime & Variety" in Path(p).parts[:-1] for p in paths):
         category = "Anime & Variety"
-    return f"{category}/{component(media['name'])} ({media['year']})"
+    root = f"{category}/{component(media['name'])} ({media['year']})"
+    return root + " " + TAGS[naming] % media["id"] if naming else root
 
 
-def _select_roots(rows, catalog, decisions):
+def _select_roots(rows, catalog, decisions, naming):
     by_work = defaultdict(list)
     for p, d in decisions.items():
         if d.media:
@@ -106,8 +89,12 @@ def _select_roots(rows, catalog, decisions):
         root = (
             catalog.usable_root(key)
             if key in catalog.roots
-            else _default_root(decisions[paths[0]].media, paths)
+            else _default_root(decisions[paths[0]].media, paths, naming)
         )
+        if root:
+            _, tagged = work_label(Path(root).name)
+            if tagged and tagged != key.split("/")[1]:
+                continue
         if root and key not in catalog.roots and root in rows:
             # An unverified same-named folder must not absorb unrelated files.
             if not active[root] or not active[root].issubset(paths):
@@ -148,18 +135,25 @@ def _occupied(rows, roots, decisions):
     return reserved
 
 
-def _destination(root, media, version, suffix):
+def _location(root, season, episode, naming):
     stem = Path(root).name
-    if media["kind"] == "tv":
-        season = media["season"]
+    if season is not None:
         root += f"/Season {season:02}"
-        stem += f" - S{season:02}E{media['episode']:02}"
+        if naming:
+            stem = work_label(stem)[0]
+        stem += f" - S{season:02}E{episode:02}"
+    return root, stem
+
+
+def _destination(root, media, version, suffix, naming, cut):
+    root, stem = _location(root, media["season"], media["episode"], naming)
+    if naming == "plex-v1" and cut:
+        stem += f" {{edition-{cut}}}"
     if version:
-        stem += f" [{version}]"
+        stem += f" - {version}" if naming in ("jellyfin-v1", "emby-v1") else f" [{version}]"
     return f"{root}/{component(stem, 255 - len(suffix.encode()))}{suffix}"
 
 
-_EDITS = {"Extended", "Director Cut", "Uncut", "NC-17", "Theatrical", "Final Cut"}
 _LABELS = [
     (re.compile(rf"(?:{pattern}|{re.escape(name)})(?:\s+|$)", re.I), name)
     for pattern, name in VERSION_MARKERS
@@ -182,7 +176,7 @@ def _reviewed_edition(value):
 def edition(path, media):
     if media.get("edition"):
         return _reviewed_edition(media["edition"])
-    return " ".join(m.casefold() for m in _markers(path) if m in _EDITS)
+    return " ".join(m.casefold() for m in _markers(path, media) if m in _EDITS)
 
 
 def _read_labels(labels):
@@ -210,12 +204,57 @@ def _read_labels(labels):
     return " ".join(custom) or " ".join(name.casefold() for _, name in _LABELS if name in cuts)
 
 
-def archived_edition(path):
-    """Read only the trailing version labels of a canonical library name."""
-    suffix = re.search(r"(?: \[[^\[\]]+\])+$", Path(path).stem)
+_RESOLUTION = r"(?:720p|1080p|2160p)"
+_MARKER = "(?:" + "|".join(re.escape(name) for _, name in VERSION_MARKERS) + ")"
+_CUT = r"(?=\S)[\w .-]{1,32}"
+_VERSION = re.compile(rf"{_RESOLUTION}|(?:{_RESOLUTION} )?(?:{_MARKER} )*(?:{_MARKER}|Edition={_CUT})")
+_PLEX = re.compile(rf" \{{edition-({_CUT})\}}(?: \[([^\[\]]+)\])?")
+
+
+def _version_labels(suffix):
+    """A server suffix must match a supported release, never a trailer or arbitrary title."""
+    suffix = re.sub(r" \[main-[0-9a-f]{10}(?:-\d+)?\]$", "", suffix)
     if not suffix:
-        return ""
-    return _read_labels(re.findall(r"\[([^\[\]]+)\]", suffix[0]))
+        return []
+    if match := _PLEX.fullmatch(suffix):
+        version = match[2]
+        if not version or _VERSION.fullmatch(version) and not _read_labels([version]):
+            return ["Edition=" + match[1], version or ""]
+    elif match := re.fullmatch(r" - (.+)| \[([^\[\]]+)\]", suffix):
+        version = match[1] or match[2]
+        if _VERSION.fullmatch(version):
+            return [version]
+
+
+def _canonical_labels(path, root, season, number, naming):
+    folder, stem = _location(root, season, number, naming)
+    item = Path(path)
+    match = re.match(re.escape(stem), item.stem, re.IGNORECASE)
+    if item.parent != Path(folder) or reserved_path(path) or not match:
+        return None
+    suffix = item.stem[match.end() :]
+    if naming:
+        return _version_labels(suffix)
+    if re.fullmatch(r"(?: \[[^\[\]]+\])*", suffix):
+        return re.findall(r"\[([^\[\]]+)\]", suffix)
+
+
+def _archived_labels(path, naming):
+    item = Path(path)
+    if naming and len(item.parts) in (3, 4):
+        season, episode = code(item.stem)[:2] if len(item.parts) == 4 else (None, None)
+        if season is None or episode:
+            labels = _canonical_labels(path, "/".join(item.parts[:2]), season, episode, naming)
+            if labels is not None:
+                return labels
+    # Content comparison also reads noncanonical, advisory-only legacy labels.
+    suffix = re.search(r"(?: \[[^\[\]]+\])+$", item.stem)
+    return re.findall(r"\[([^\[\]]+)\]", suffix[0]) if suffix else []
+
+
+def archived_edition(path, naming=""):
+    """Read only the trailing version labels of a canonical library name."""
+    return _read_labels(_archived_labels(path, naming))
 
 
 @dataclass(frozen=True)
@@ -232,19 +271,17 @@ class Group:
         return tuple(sorted(self.incoming + self.incumbents))
 
 
-def canonical_incumbent(path, root, season, number):
+def canonical_incumbent(path, root, season, number, *, naming=""):
     """Only an actual library feature or season file may yield its spot."""
-    folder = Path(root)
-    stem = folder.name
-    if season is not None:
-        folder /= f"Season {season:02}"
-        stem += f" - S{season:02}E{number:02}"
-    item = Path(path)
-    return (
-        item.parent == folder
-        and not reserved_path(path)
-        and bool(re.fullmatch(re.escape(stem) + r"(?: \[[^\[\]]+\])*", item.stem, re.IGNORECASE))
-    )
+    return _canonical_labels(path, root, season, number, naming) is not None
+
+
+def preserves_edition(path, item, naming):
+    """Do not truncate a player tag or turn a reviewed cut into another edition."""
+    target, media = item["target"], item["media"]
+    root = "/".join(target.split("/")[:2])
+    labels = _canonical_labels(target, root, media["season"], media["episode"], naming)
+    return labels is not None and _read_labels(labels) == edition(path, media)
 
 
 def incomplete_members(rows, *, subtitles_only=False):
@@ -285,12 +322,12 @@ def incomplete_members(rows, *, subtitles_only=False):
     return held
 
 
-def groups(rows, decisions, catalog, *, best, compare_cuts=False):
+def groups(rows, decisions, catalog, *, best, compare_cuts=False, naming=""):
     """Keep editions separate for selection. Only advisory comparison may span cuts."""
     incomplete = incomplete_members(rows) if best else set()
     if incomplete:
         decisions = {p: d for p, d in decisions.items() if p not in incomplete}
-    roots = _select_roots(rows, catalog, decisions)
+    roots = _select_roots(rows, catalog, decisions, naming)
     reserved = _occupied(rows, roots, decisions)
     discs = disc_members(rows)
     pending = defaultdict(list)
@@ -311,33 +348,44 @@ def groups(rows, decisions, catalog, *, best, compare_cuts=False):
                     or p in decisions
                     or p in discs
                     or p in incomplete
-                    or not canonical_incumbent(p, root, season, number)
+                    or not canonical_incumbent(p, root, season, number, naming=naming)
                 ):
                     blocked = True
                     continue
-                if not compare_cuts and archived_edition(p) != cut:
+                if not compare_cuts and archived_edition(p, naming) != cut:
                     continue
             previous.append(p)
         yield Group(root, slot, cut, tuple(paths), tuple(sorted(previous)), blocked)
 
 
-def _proposal(p, signal, decision, root, prior):
-    markers = _markers(p)
+def _proposal(p, signal, decision, root, prior, naming):
+    source = _markers(p, decision.media)
     override = (decision.media.get("edition") or "").strip()
-    if override and override not in markers:
-        markers.append(override)
+    if naming and override:
+        # A reviewed edition replaces a conflicting filename hint in the player label.
+        source = [m for m in source if m not in _EDITS]
+    markers = [*source, override] if override and override not in source else source
     resolution = _resolution(signal)
     version = " ".join(filter(None, [resolution, *markers]))
-    if override and _read_labels([version]) != edition(p, decision.media):
-        # Only disambiguate custom cuts that look like technical release tags.
-        markers = [*_markers(p), "Edition=" + override]
+    if override and (
+        _read_labels([version]) != edition(p, decision.media) or naming and override not in _EDITS
+    ):
+        # Distinguish reviewed custom names from release tags in a later comparison.
+        markers = [*source, "Edition=" + override]
         version = " ".join(filter(None, [resolution, *markers]))
     media = dict(decision.media, version=version, stream=signal.stream)
     if signal.order:
         # Unbound source attachments still use the release's original numbering.
         media["source_number"] = dict(order=signal.order, season=signal.season, episode=signal.episode)
-    target = _destination(root, media, version, Path(p).suffix)
+    cut = ""
+    if naming == "plex-v1" and media["kind"] == "movie":
+        cut = override or " ".join(m for m in markers if m in _EDITS)
+        technical = [m for m in source if m not in _EDITS]
+        version = " ".join(filter(None, [resolution, *technical]))
+    target = _destination(root, media, version, Path(p).suffix, naming, cut)
     proof = list(decision.evidence)
+    if naming:
+        proof.append(f"媒体库命名模板 {naming}")
     if markers:
         proof.append("片源版本标记 " + " ".join(markers))
     if resolution:
@@ -383,7 +431,7 @@ def _tagged(path, tag, reserved):
             return str(target)
 
 
-def _has_companions(path, rows):
+def _has_companions(path, rows, naming):
     """Only exclude subtitles proven to belong to a different archived episode."""
     folder = parent(path)
     videos = defaultdict(list)
@@ -412,13 +460,13 @@ def _has_companions(path, rows):
             or season != other_season
             or episode == other
             or rows[owner]["change"] != "unchanged"
-            or not canonical_incumbent(owner, parent(folder), season, other)
+            or not canonical_incumbent(owner, parent(folder), season, other, naming=naming)
         ):
             return True
     return False
 
 
-def _select(group, rows, signals, decisions, quality, proposals, selections, reserved):
+def _select(group, rows, signals, decisions, quality, proposals, selections, reserved, naming):
     """Do not publish any part of an unresolved comparison."""
     probes = quality["probes"]
     checks = quality.get("alignments", ()) if group.slot[1] is not None else ()
@@ -426,7 +474,7 @@ def _select(group, rows, signals, decisions, quality, proposals, selections, res
     winner = choice.winner
     if not winner:
         return choice.reason
-    if any(_has_companions(p, rows) for p in group.incumbents if p != winner):
+    if any(_has_companions(p, rows, naming) for p in group.incumbents if p != winner):
         return "既有版本带有附件，需先核实归属"
     sample = decisions[group.incoming[0]].media
     for path in group.members:
@@ -436,11 +484,11 @@ def _select(group, rows, signals, decisions, quality, proposals, selections, res
                 kind="file",
                 status="keep",
                 target=path,
-                media=dict(sample, version=_labelled_resolution(path), stream=probe),
+                media=dict(sample, version=_labelled_resolution(path, naming), stream=probe),
                 evidence=["原生索引中未变化的已归档作品与集号"],
             )
         else:
-            item = _proposal(path, signals[path], decisions[path], group.root, ())
+            item = _proposal(path, signals[path], decisions[path], group.root, (), naming)
         if path == winner:
             item["reason"] = "保留主版，" + choice.reason
             if path not in group.incumbents and any(
@@ -465,29 +513,29 @@ def _select(group, rows, signals, decisions, quality, proposals, selections, res
     )
 
 
-def videos(rows, signals, decisions, catalog, *, quality=None):
+def videos(rows, signals, decisions, catalog, *, quality=None, naming=""):
     """Produce proposals for the requested version policy, without touching files."""
     held = {p: d.reason for p, d in decisions.items() if not d.media}
     proposals = {}
     selections = {}
     reserved = _reserved_tags(rows) if quality is not None else set()
-    for group in groups(rows, decisions, catalog, best=quality is not None):
+    for group in groups(rows, decisions, catalog, best=quality is not None, naming=naming):
         if group.blocked:
             held.update(dict.fromkeys(group.incoming, "归档目录归属不唯一或含无法排除的既有版本"))
             continue
         if len(group.members) > 1:
             if quality is not None:
                 reason = _select(
-                    group, rows, signals, decisions, quality, proposals, selections, reserved
+                    group, rows, signals, decisions, quality, proposals, selections, reserved, naming
                 )
                 if reason:
                     held.update(dict.fromkeys(group.incoming, reason))
                 continue
             versions = [_resolution(signals[p]) for p in group.incoming]
-            versions.extend(_labelled_resolution(p) for p in group.incumbents)
+            versions.extend(_labelled_resolution(p, naming) for p in group.incumbents)
             if not all(versions) or len(set(versions)) < len(versions):
                 held.update(dict.fromkeys(group.incoming, "同一作品或集号存在无法区分的版本"))
                 continue
         for p in group.incoming:
-            proposals[p] = _proposal(p, signals[p], decisions[p], group.root, group.incumbents)
+            proposals[p] = _proposal(p, signals[p], decisions[p], group.root, group.incumbents, naming)
     return proposals, held, selections

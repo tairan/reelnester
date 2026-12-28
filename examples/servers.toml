@@ -1,0 +1,29 @@
+# Copy outside the repository and keep only the servers you operate.
+# Replace the placeholder origins with your own HTTPS origins, no paths.
+# Values of the named environment variables never belong in this file.
+
+[[servers]]
+name = "movies"
+kind = "plex"
+url = "https://plex.example"
+section = 7
+token_env = "RN_PLEX_TOKEN"
+
+[[servers]]
+name = "library"
+kind = "jellyfin"
+url = "https://jellyfin.example"
+token_env = "RN_JELLYFIN_TOKEN"
+
+[[servers]]
+name = "archive"
+kind = "emby"
+url = "https://emby.example"
+token_env = "RN_EMBY_TOKEN"
+
+[[servers]]
+name = "screen"
+kind = "kodi"
+url = "https://kodi.example"
+username = "viewer"
+password_env = "RN_KODI_PASSWORD"

@@ -119,6 +119,15 @@ def parser():
     action.add_argument("--pause", action="store_true", help="pause before the next group")
     action.add_argument("--resume", action="store_true", help="lift pause without starting work")
     action.add_argument("--status", action="store_true", help="list the local job journal")
+    notify = commands.add_parser("refresh", help="preview or request scans for a verified arrival")
+    notify.add_argument("--config", required=True, type=Path, help="intake root and local state")
+    notify.add_argument("--policy", required=True, type=Path, help="arrivals policy")
+    notify.add_argument("--servers", required=True, type=Path, help="private server configuration")
+    notify.add_argument("--job-id", required=True, help="full completed arrivals job ID")
+    notify.add_argument("--server", help="one configured server name (default all)")
+    delivery = notify.add_mutually_exclusive_group()
+    delivery.add_argument("--send", action="store_true", help="notify unattempted servers only")
+    delivery.add_argument("--retry", action="store_true", help="retry failed or uncertain results")
     meta = commands.add_parser("metadata", help="preview or export missing NFO files and posters")
     meta.add_argument("--config", required=True, type=Path)
     meta.add_argument("--targets", required=True, type=Path, help="local JSON folder and ID mapping")
@@ -148,6 +157,10 @@ def main(argv=None):
             from . import arrivals
 
             result = arrivals.command(configure(args.pop("config")), **args)
+        elif command == "refresh":
+            from . import refresh
+
+            result = refresh.command(configure(args.pop("config")), **args)
         elif command == "metadata":
             from . import metadata
 

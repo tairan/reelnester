@@ -64,7 +64,10 @@ def _approval(settings, policy, sources):
     corrections = read(settings.corrections) if settings.corrections else {}
     require(isinstance(corrections, dict), "corrections must be an object")
     references.append({p: corrections[p] for p in sources if p in corrections})
-    return digest([policy, settings.best_version, settings.probe, settings.web, references])
+    inputs = [policy, settings.best_version, settings.probe, settings.web, references]
+    if settings.naming:
+        inputs.append(settings.naming)
+    return digest(inputs)
 
 
 def _initialize(db):
