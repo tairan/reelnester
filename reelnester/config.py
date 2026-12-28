@@ -32,6 +32,7 @@ _OUTPUTS = (
     "rejected.json",
     "verification.json",
     "review.html",
+    "batch.html",
     "execution.json",
     "preflight.json",
     "selections.json",

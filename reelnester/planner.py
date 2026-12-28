@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from pathlib import PurePosixPath as Path
 
 from . import disc_layout
+from .batch_decisions import apply_choices
 from .companions import _PAIR, complete_pairs, release_folder, resolve_companions, subtitle_sources
 from .discs import discover
 from .layout import component, incomplete_members, preserves_edition, videos
@@ -251,6 +252,8 @@ def plan_library(
     orders=(),
     subtitles=None,
     naming="",
+    choices=None,
+    batch_review=None,
 ):
     check_naming(naming)
     rows = index["rows"]
@@ -265,6 +268,8 @@ def plan_library(
                 entry["target"] = p
                 entry["evidence"].append("保留发行目录，原位核对顺序与附件")
     disc_dirs = disc_layout.place(groups, rows, entries, catalog, works or {}, corrections or {})
+    if choices:
+        apply_choices(rows, entries, selections, groups, disc_dirs, choices)
     new_dirs = {
         d
         for p, e in entries.items()
@@ -312,6 +317,8 @@ def plan_library(
         stats["content_limited"] = content["limited"]
     if subtitles is not None:
         plan["subtitles"] = subtitles
+    if batch_review:
+        plan["batch_review"] = batch_review
     validate(index, plan)
     plan["plan_id"] = digest(plan)
     return plan, dict(plan_id=plan["plan_id"], items=review)

@@ -46,7 +46,8 @@ mise run preview -- --config ./library.toml --online
 
 1. 查看状态目录中的 `verification.json`。除 `ok=true` 外，还要确认 `unavailable` 和 `projected_unavailable` 均为 `0`。若有查询失败，可改用联网预览，或检查令牌和网络后重试。
 2. 打开 `review.html` 查看去向和理由。启用 `best_version = true` 后，程序按作品、季集和剪辑版本分组，再用实测技术指标选主版。其余版本单独保存在 `_Review/Duplicates`。信息不足的文件进入 `_Review/NeedsIdentification`，[原盘](docs/usage.md#原盘与随盘资源)按组保留播放结构，无法确认时原位复核。
-3. 确认 `changes.json` 和 `selections.json`。需要实际移动时，先备份、暂停媒体库写入，再按[执行与恢复](docs/execution.md)预检、应用和验收。预览通过只说明清单与证据一致，识别结果仍可能有误。
+3. 需要并排比较或暂缓整组移动时，运行 `mise run batch-review -- --config library.toml`，打开[批量复核页](docs/batch-review.md)。导入决定只更新预览。
+4. 确认 `changes.json` 和 `selections.json`。需要实际移动时，先备份、暂停媒体库写入，再按[执行与恢复](docs/execution.md)预检、应用和验收。预览通过只说明清单与证据一致，识别结果仍可能有误。
 
 ## 常用任务
 
