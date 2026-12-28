@@ -187,3 +187,38 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertEqual(len(paths), 4)
         for p in paths:
             self.assertEqual(held[p]["target"], p)
+
+    def test_unbound_subtitle_hint_uses_the_source_order_after_episodes_swap(self):
+        path = Path(self.source).with_suffix(".commentary.srt")
+        (self.root / path).touch()
+        self.orders[0]["episodes"].append(
+            {"from": "S01E01", "season": 1, "episode": 2, "episode_id": 904}
+        )
+        write(self.table, self.orders)
+        detail = self.state / "cache" / cache_name(("detail", "tv", 901))
+        season = self.state / "cache" / cache_name(("season", 901, 1))
+        metadata = read(detail)
+        metadata["value"]["seasons"]["1"] = 2
+        write(detail, metadata)
+        episodes = read(season)
+        episodes["value"].append(dict(episodes["value"][0], episode=2, id=904, name="Shore", en="Shore"))
+        write(season, episodes)
+        preview = pipeline.run("all", self.settings)
+        self.assertTrue(preview["verification"]["ok"])
+        expected = read(self.state / "plan.json")["entries"][self.source]["target"]
+        self.assertIn("S01E01", expected)
+
+        def check_hints():
+            for folder in (self.state, self.state / "projected"):
+                item = read(folder / "review.json")["items"][str(path)]
+                self.assertEqual(item["possible_video_targets"], [expected])
+
+        check_hints()
+        proof = execution.run("preflight", self.settings)
+        receipt = execution.run("apply", self.settings, fingerprint=proof["fingerprint"])
+        try:
+            again = pipeline.run("all", replace(self.settings, baseline_scan=receipt["baseline_scan"]))
+            self.assertEqual(again["stats"]["proposed_moves"], 0)
+            check_hints()
+        finally:
+            execution.run("rollback", self.settings, run_id=receipt["run_id"])

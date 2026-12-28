@@ -148,3 +148,12 @@ class CrossChecks(unittest.TestCase):
             self.assertIsNone(run(signals, store)[0].media)
             aliases = {"Other": dict(title="Aurora", source="verified title card")}
             self.assertIsNotNone(run(signals, store, aliases=aliases)[0].media)
+
+    def test_shortlist_limit_does_not_claim_that_search_returned_nothing(self):
+        store = MemoryStore([feature("Foreign" + str(i), i, aliases=["Aurora"]) for i in range(1, 14)])
+        store.pages = 4
+        decision = run(batch("_Incoming/Aurora.2020.mkv", (85,)), store)[0]
+        self.assertIsNone(decision.media)
+        self.assertIn("截断", decision.reason)
+        self.assertIn("13", " ".join(decision.evidence))
+        self.assertNotIn("无候选", " ".join(decision.evidence))

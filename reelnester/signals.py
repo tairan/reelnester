@@ -88,6 +88,7 @@ GENERIC = {
 }
 SE = re.compile(r"(?i)(?:S(\d{1,2})[ ._-]*EP?[ ._-]*(\d{1,3})|SE(\d{1,2})[._-](\d{1,3}))(?!\d)")
 EO = re.compile(r"(?i)(?<![a-z0-9])EP?\s*(\d{1,3})(?!\d)|第(\d{1,3})集")
+DIMENSIONS = re.compile(r"(?i)(?<!\d)\d{3,5}\s*[x×]\s*\d{3,5}(?!\d)")
 YEAR_RE = re.compile(r"(?<!\d)(?:19\d\d|20[012]\d)(?!\d)")
 CUT = re.compile(
     r"(?i)(?<![A-Za-z])(?:DVDRip|HD(?:TV)?\d{0,4}P?|BD(?:rip)?\d{0,4}P?|720[pP]|1080[pP]|2160[pP]|4K\b|UHD|H[ .]?26[45]|10bit|8bit|WEB(?:[ .-]?DL|rip)?\b|B[lL]u[ -]?ray|NF\b|AAC\b|DDP?\d|AVC|SDR|HDR|REMUX|HEVC|真4K|HQCAM|D[Ss]cr|EXTENDED|TrueHD|KOREAN\b|director.s cut|HMAX|HR-HDTV|DVDScr|D9\b)|"
@@ -116,7 +117,15 @@ def number(s):
     return None
 
 
-EPISODE_JOIN = r"(?:[-~～至到–—－&+、,，]|(?i:and|to|through|thru)(?![a-zA-Z]))"
+EPISODE_JOIN = r"(?:[-~～至到和及与與–—－&+、,，]|(?i:(?:and|to|through|thru)(?=ep?\d|[^a-z]|$)))"
+
+
+# Recognition accepts up to three digits. A second code beyond that range
+# remains a conflict even though it cannot be selected as a destination.
+EXTRA_EPISODE = re.compile(
+    r"(?i)S\d{1,2}[ ._-]*EP?[ ._-]*\d+|SE\d{1,2}[._-]\d+|第\d+集"
+    r"|(?<![a-z0-9])(?:EP?[ ._-]*\d+|\d{1,2}x\d+)"
+)
 
 
 def _more_episodes(rest):
@@ -125,8 +134,7 @@ def _more_episodes(rest):
     join = re.match(rf"(?i)[\s._]*{EPISODE_JOIN}[\s._]*", rest)
     tail = rest[join.end() :] if join else rest.lstrip(" ._")
     return bool(
-        SE.search(rest)
-        or EO.search(rest)
+        EXTRA_EPISODE.search(rest)
         or re.match(r"(?i)EP?(?:\d|$|[ ._-])", tail)
         or join
         and re.match(r"(?i)第?\d{1,9}(?!\d|[pi]|bit|k(?:$|[ ._-]))", tail)
@@ -185,6 +193,7 @@ def names(text):
     text = re.sub(r"^[._\s-]+", "", text)
     text = re.sub(r"^(?:19\d\d|20[012]\d)[_ ]+(?=[一-龥A-Za-z])", "", text)
     text = text[: code(text)[2]]
+    text = DIMENSIONS.split(text, 1)[0]
     text = CUT.split(text, 1)[0]
     text = re.split(r"[(（]|" + CN_SEASON, text, maxsplit=1)[0]
     yrs = list(YEAR_RE.finditer(text))
@@ -322,6 +331,7 @@ class Signal:
                 "样片或花絮",
                 "合并集号",
                 "特别篇集序待核实",
+                "特别篇与季集号冲突",
                 "发行顺序冲突",
                 "季目录编号冲突",
                 "绝对集号与季集号冲突",
@@ -396,6 +406,9 @@ def _order_source(stem, directories, table, issues):
         DVD_TAG.search(label) and (branches or _explicit_episode(stem))
     ):
         orders.append("dvd")
+    if DVD_TAG.search(stem) and _explicit_episode(stem):
+        orders.append("dvd")
+        stem = DVD_TAG.sub(" ", stem).strip(" ._-")
     for tag in DVD_SUFFIX.finditer(stem):
         before = stem[: tag.start()].rstrip(" ._-")
         if _explicit_episode(before) or (branches and re.fullmatch(r"\d{1,3}", before)):
@@ -431,11 +444,14 @@ def _parse_episode(stem, folder_season, outer_name, sidecar, issues, order, abso
         and re.fullmatch(rf"\d{{1,9}}\s*{EPISODE_JOIN}\s*\d{{1,9}}", stem)
     ):
         issues.append("合并集号")
-    special = SPECIAL.search(stem)
-    if special and season is None:
+    for special in SPECIAL.finditer(stem):
+        suffix = re.fullmatch(r"[ ._-]*(\d{1,3})", stem[special.end() :])
+        if season not in (None, 0) or (suffix and ep is not None and int(suffix[1]) != ep):
+            issues.append("特别篇与季集号冲突")
+            break
         season = 0
         cut = min(cut, special.start())
-        if ep is None and (suffix := re.fullmatch(r"[ ._-]*(\d{1,3})", stem[special.end() :])):
+        if suffix:
             ep = int(suffix[1])
     if sidecar:
         if sidecar.get("conflicts"):
@@ -551,9 +567,9 @@ def _extract_one(path, multi, nfos, en, stream, disc=False, table=None, unique=F
     if kind == "tv" and (ep is None or special):
         flags.append("特别篇集序待核实" if special else "缺少集号")
     titles, f = _titles(stem, cut, label, groups, disc, special)
-    years = set(YEAR_RE.findall(label)) - set(titles)
+    years = set(YEAR_RE.findall(DIMENSIONS.sub(" ", label))) - set(titles)
     if kind == "movie" or season in (1, None):
-        fileyears = YEAR_RE.findall(stem)
+        fileyears = YEAR_RE.findall(DIMENSIONS.sub(" ", stem))
         if fileyears and fileyears[-1] not in titles:
             years.add(fileyears[-1])
     if nfo.get("year"):

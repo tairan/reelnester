@@ -343,6 +343,9 @@ def _proposal(p, signal, decision, root, prior):
         markers = [*_markers(p), "Edition=" + override]
         version = " ".join(filter(None, [resolution, *markers]))
     media = dict(decision.media, version=version, stream=signal.stream)
+    if signal.order:
+        # Unbound source attachments still use the release's original numbering.
+        media["source_number"] = dict(order=signal.order, season=signal.season, episode=signal.episode)
     target = _destination(root, media, version, Path(p).suffix)
     proof = list(decision.evidence)
     if markers:

@@ -293,3 +293,70 @@ class OrderSignals(unittest.TestCase):
                 with self.subTest(start=start, suffix=suffix):
                     sig = signal(f"{ROOT}/Starsail.{start}{suffix}.mkv")
                     self.assertFalse(sig.blocked, sig)
+
+    def test_combined_source_numbers_cannot_nominate_a_single_episode(self):
+        for first in ("S01E01", "ABS0012", "第1季第1集"):
+            for separator in (".", " ", "_", ""):
+                for join in (
+                    "和",
+                    "及",
+                    "与",
+                    "與",
+                    "and",
+                    "to",
+                    "through",
+                    "&",
+                    "-",
+                    "～",
+                    "~",
+                    "至",
+                    "到",
+                    "+",
+                    "、",
+                ):
+                    for tail in ("02", "第02集", "E02", "0002"):
+                        token = separator.join((first, join, tail))
+                        sig = signal(f"{ROOT}/Starsail.{token}.mkv")
+                        self.assertIn("合并集号", sig.flags, token)
+                        self.assertTrue(sig.blocked, token)
+
+    def test_special_suffix_and_second_episode_must_not_be_silently_ignored(self):
+        for token in (
+            "S01E01.Special.02",
+            "S01E01.特别篇02",
+            "S01E01.特别篇",
+            "S00E01.Special.02",
+            "S01E01-S01E0002",
+            "S01E01.第0002集",
+            "S01E01.1x02",
+        ):
+            with self.subTest(token=token):
+                self.assert_blocked(signal(f"{ROOT}/Starsail.{token}.mkv"))
+        for token in ("S00E01.Special.01", "S01E01.1920x1080", "S01E01.3840x2160"):
+            self.assertFalse(signal(f"{ROOT}/Starsail.{token}.mkv").blocked)
+
+    def test_bracketed_dvd_tag_is_checked_on_either_side_of_the_episode(self):
+        for stem in (
+            "[DVD].Starsail.S01E01",
+            "Starsail.[DVD].S01E01",
+            "(DVD).Starsail.S01E01",
+            "Starsail.【DVD】.第1季第1集",
+        ):
+            with self.subTest(stem=stem):
+                sig = signal(f"{ROOT}/{stem}.mkv")
+                self.assertEqual(sig.order, "dvd")
+                self.assertEqual(sig.file_names, ("Starsail",))
+                self.assertEqual((sig.season, sig.episode), (1, 1))
+
+    def test_extra_episode_width_is_independent_from_dimension_and_year_parsing(self):
+        for second in ("1x0002", "01x02", "1x2"):
+            self.assert_blocked(signal(f"{ROOT}/Starsail.S01E01.{second}.mkv"))
+        for dimensions in ("1920x1080", "1080X1920", "1920 × 1080", "2048x1080"):
+            with self.subTest(dimensions=dimensions):
+                episode = signal(f"{ROOT}/Starsail.S01E01.{dimensions}.mkv")
+                self.assertEqual(
+                    (episode.year, episode.season, episode.episode, episode.flags), ("", 1, 1, ())
+                )
+                movie = signal(f"_Incoming/Starsail.2019.{dimensions}.mkv")
+                self.assertEqual((movie.year, movie.titles), ("2019", ("Starsail",)))
+        self.assertEqual(signal("_Incoming/Starsail.1920.mkv").year, "1920")

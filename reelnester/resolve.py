@@ -259,6 +259,11 @@ def _decide(sig: Signal, facts, episodes):
         return Decision("同名作品过多，需指定标识")
     kind = ref["kind"] if ref else sig.kind
     ids = [ref["id"]] if ref else subject["ids"]
+    if not ids and subject["truncated"]:
+        return Decision(
+            "检索结果截断，未能核实作品详情",
+            evidence=(f"检索返回 {len(subject['results'])} 个不同作品，缺少可入选的唯一标识",),
+        )
     if not ids:
         return Decision(
             "未找到可核实的唯一作品",

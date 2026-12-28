@@ -22,13 +22,18 @@ def _candidates(src, nearby):
         folder = folder.parent
     siblings = nearby.get(str(folder) if folder.parts else "", ())
     season, number, _, multiple = code(Path(src).stem)
-    if number and not multiple:
-        siblings = [
-            e
-            for e in siblings
-            if e["media"]["episode"] == number and (season is None or season == e["media"]["season"])
-        ]
-    return sorted({e["target"] for e in siblings})
+    candidates = set()
+    for entry in siblings:
+        media = entry["media"]
+        original = media.get("source_number")
+        if original and (multiple or not number):
+            continue
+        if number and not multiple:
+            ref = original or media
+            if ref["episode"] != number or (season is not None and ref["season"] != season):
+                continue
+        candidates.add(entry["target"])
+    return sorted(candidates)
 
 
 def prior_targets(plan, rows, previous):
