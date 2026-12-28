@@ -3,12 +3,13 @@
 import hashlib
 import json
 import os
+import re
 from collections import defaultdict
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import companions, index_walk, inventory, pipeline, signals
+from . import companions, index_walk, inventory, layout, pipeline, signals
 from .config import Settings
 from .io import read
 from .tree import digest, parent, path_key, require, reserved_path
@@ -85,15 +86,45 @@ def _manifest(data, name):
     return expected
 
 
-def _temporary(path):
-    item = Path(path)
+def _release_tag(suffix):
+    """Only the next tag counts, so Part.2.1080p remains a literal title."""
+    text = re.sub(r"[._\s\[\]()-]+", " ", suffix).strip()
+    word = text.partition(" ")[0]
     return (
+        layout._TECH.match(text)
+        or any(pattern.match(text) for pattern, _ in layout._LABELS)
+        or signals.CUT.fullmatch(word)
+        or re.match(
+            r"(?:[hx] ?26[45]|av1|vp9|\d{3,4}[pi]\d{0,3}|dts|atmos|hdr10plus|bdremux)(?: |$)", text
+        )
+        or companions._labels(word)
+    )
+
+
+def _temporary(path, *, file=True):
+    item = Path(path)
+    if (
         reserved_path(path)
         or signals.download_marker(item)
         or signals.unfinished_stem(item)
         or item.suffix.casefold() in {".tmp", ".temp", ".download"}
         or signals.download_marker(item.with_suffix(""))
-    )
+    ):
+        return True
+    if not file:
+        return False
+    # A downloader suffix may precede release tags. Keep literal title
+    # components such as "Part.2" and "Incomplete.Story" eligible.
+    parts = item.name.casefold().split(".")
+    for i in range(1, len(parts) - 1):
+        token = parts[i]
+        if token in {"tmp", "aria2", "!qb", "crdownload", "xltd"}:
+            return True
+        if token not in {"temp", "download"} and not signals.download_marker(Path("x." + token)):
+            continue
+        if i == len(parts) - 2 or _release_tag(".".join(parts[i + 1 : -1])):
+            return True
+    return False
 
 
 def _snapshot(root, origin, members):
@@ -140,7 +171,9 @@ def _group(root, origin, name, nodes, ambiguous):
         if not ticket:
             return result("waiting", "等待 .ready.json")
         expected = _manifest(data, name)
-        if any(_temporary(n.path) for n in members) or any(not f["size"] for f in files.values()):
+        if any(_temporary(n.path, file=n.kind == "file") for n in members) or any(
+            not f["size"] for f in files.values()
+        ):
             return result("waiting", "组内仍有临时文件或空文件")
         actual = {p: f["size"] for p, f in files.items()}
         if expected != actual:

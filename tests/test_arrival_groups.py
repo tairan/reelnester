@@ -151,6 +151,69 @@ class ArrivalGroupsTest(unittest.TestCase):
                 if group.state:
                     self.assertTrue(group.reason)
 
+    def test_embedded_download_markers_and_literal_titles_are_distinct(self):
+        held = (
+            "download.HDR10",
+            "temp.DV",
+            "download.DolbyVision",
+            "partial.1080p-WEB-DL",
+            "download.WEB-DL-Group",
+            "temp.1080p_x265",
+            "temp.1080p-H264",
+            "download.DTS",
+            "download.Atmos",
+            "temp.HDR10Plus",
+            "download.BDRemux",
+            "partial.720p60",
+            "download.HDR10+",
+            "temp.DOVI",
+            "download.FHD",
+            "partial.12bit",
+            "download.8K",
+            "temp.Dolby.Vision",
+            "temp.DTS-HD.MA",
+            "download.H.265",
+            "tmp.other",
+            "TeMp.1080p.H.264",
+            "download.720p",
+            "InComplete.BluRay",
+            "partial.WEB-DL.HDR",
+            "truncated.x265",
+            "part.2160p",
+            "downloading.H.264",
+            "下载中.1080p",
+            "未完成.HDR",
+            "xltd.unknown",
+            "CRDOWNLOAD.data",
+            "!qB.foo",
+            "aria2.hello",
+            "temporary.download",
+            "partial.zh-Hans",
+        )
+        titles = (
+            "Part.2",
+            "Part.I",
+            "Part.Two",
+            "Incomplete.Story",
+            "Part2",
+            "CD1",
+            "The.Download.2020",
+            "Temp.HDTVGuide",
+            "The.Parts",
+            "Partial.Moon",
+            "Part.2.1080p.WEB-DL",
+            "Part.I.DV",
+            "Incomplete.Story.720p",
+            "Temp.HDR10Preview",
+        )
+        for i, label in enumerate(held + titles):
+            file = f"Test.S01E02.{label}.mkv"
+            self.deliver(str(i), {file: b"test"})
+        groups = observe(self.root)
+        for i, label in enumerate(held + titles):
+            with self.subTest(label=label):
+                self.assertEqual(groups[str(i)].state, "waiting" if label in held else "")
+
     def test_strict_utf8_schema_relative_names_and_aliases(self):
         self.deliver("valid", {"safe.mkv": b"data"})
         marker = self.root / "bad/.ready.json"

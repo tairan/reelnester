@@ -119,6 +119,45 @@ class ArrivalTests(unittest.TestCase):
         self.assertEqual(self.call(60, run=True)["counts"], {"waiting": 1})
         self.assertEqual(list(self.target.iterdir()), [])
 
+    def test_download_stems_before_media_and_release_tags_never_authorize_a_move(self):
+        marks = (
+            "tmp",
+            "Temp",
+            "DOWNLOAD",
+            "partial.1080p",
+            "part.720p",
+            "aria2.WEB-DL",
+            "download.HDR10",
+            "temp.DV",
+            "download.DolbyVision",
+            "partial.1080p-WEB-DL",
+        )
+        for number, marker in enumerate(marks):
+            for original, good in ((MOVIE, TV), (TV, MOVIE)):
+                case = self.base / str(number) / Path(original).suffix[1:]
+                case.mkdir(parents=True)
+                self.root = case / "incoming"
+                self.target = case / "library"
+                self.policy = case / "arrivals.toml"
+                self.root.mkdir()
+                self.target.mkdir()
+                self.settings = replace(demo.prepare(case / "state"), root=str(self.root))
+                self.enable('strategy = "move"', "seeding = false")
+                item = Path(original)
+                name = f"{item.stem}.{marker}{item.suffix}"
+                file = self.deliver("101", name) / name
+                self.deliver("102", good)
+                with self.subTest(name=name):
+                    self.call()
+                    result = self.call(20, run=True)
+                    self.assertTrue(file.exists())
+                    self.assertEqual(result["counts"], {"waiting": 1, "done": 1})
+                    self.assertEqual([job["group"] for job in self.call(status=True)["jobs"]], ["102"])
+                    file.rename(file.parent / original)
+                    write(file.parent / ".ready.json", {"files": {original: 100}})
+                    self.assertEqual(self.call(30, run=True)["counts"], {"waiting": 1, "completed": 1})
+                    self.assertEqual(self.call(40, run=True)["counts"], {"done": 1, "completed": 1})
+
     def test_disabled_policy_and_invalid_types_never_execute(self):
         self.deliver("one", MOVIE)
         self.policy.write_text('target = "library"')
@@ -244,6 +283,24 @@ class ArrivalTests(unittest.TestCase):
         (folder / TV).write_bytes(b"new")
         self.assertEqual(self.call(50, run=True)["counts"], {"review": 1})
         self.assertEqual((folder / TV).read_bytes(), b"new")
+
+    def test_new_collision_keeps_the_older_job_reservation(self):
+        self.enable('strategy = "move"', "seeding = false")
+        old = self.deliver("101", TV)
+        self.call()
+        with patch.object(arrivals.arrival_transfer, "advance", side_effect=OSError):
+            failed = self.call(20, run=True)
+        self.assertEqual(failed["counts"], {"failed": 1})
+        new = self.deliver("102", TV)
+        self.call(30)
+        result = self.call(40, run=True)
+        first, second = result["groups"]
+        self.assertEqual((first["group"], first["status"]), ("101", "done"))
+        self.assertEqual(first["id"], failed["groups"][0]["id"])
+        self.assertEqual((second["group"], second["status"]), ("102", "review"))
+        self.assertFalse((old / TV).exists())
+        self.assertTrue((new / TV).exists())
+        self.assertEqual(len(self.call(status=True)["jobs"]), 1)
 
     def test_database_links_and_unknown_database_fail_closed(self):
         self.queue.mkdir()
