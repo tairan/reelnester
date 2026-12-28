@@ -32,6 +32,8 @@ reelnester clues --config library.toml --targets targets.json
 
 `items` 放 1–64 个不同的相对视频路径。每项至少启用一种来源。只选本机已完成的文件，不读取 SSH 清单、独立镜像、下载中的文件、样片、花絮或原盘。请求文件限 2 MiB、UTF-8、无重复字段。工具只按请求取样，不为其他待复核项目开启识别。
 
+选取文件时先看原始目录和片名。任一目标有下载标记、位于明确的副片目录（如多层目录下的 `Extras`、`样片`）或标为副片（如 `Film-featurette.1080p.mkv`），整批都会在探测前停止。去掉该项再重试。单独的 `Bonus.1080p.mkv` 会保留复核，但同名作品目录可以佐证片名，例如 `Bonus (2020)/Bonus.1080p.mkv`。候选目录不能用于解除限制。这些判断依赖命名和已有证据，仍需确认下载完成及所选内容确为正片。
+
 ## 按需增加来源
 
 所有来源先用 ffprobe 确认唯一普通视频轨及其时长。缺少工具或无法确认时查看页面的“采样与模型”。使用受信任且已安装的工具和数据，确保 `PATH` 能直接找到它们。程序不会安装依赖，指向 mise 的延迟安装入口不能代替可执行文件。
@@ -41,7 +43,7 @@ reelnester clues --config library.toml --targets targets.json
 | `"subtitle":"_Incoming/Unknown.en.srt"` | 唯一归属的整份外挂 SubRip，保留已有的字幕冲突和校验否决 | 无须模型。归属和时长通过也不能证明对白同步 |
 | `"subtitle":2` | 只抽取全局流编号 2 的内封 SubRip。编号从 0 开始，可用 `ffprobe -show_streams` 查看 | FFmpeg。两类字幕每次二选一，最多 8 MiB、20,000 条，超出视频时长或时间轴无效时拒用 |
 | `"ocr":true` | 距片首、片尾各 0.75 秒及各四分之一片长处，后者最多距端点 4 秒。去重、去除范围外的点，最多 4 张灰度图，最长宽高 1920×1080 | FFmpeg、Tesseract 及显式指定的每份语言数据。LSTM、PSM 6、150 DPI |
-| `"speech":true` | 第一音轨的前后各 12 秒，短于或等于 24 秒时取整段。转为 16 kHz 单声道 PCM，按 30 毫秒帧检测语音 | FFmpeg、PocketSphinx 5.1.1 自带的美式英语模型。使用通用词典，语音匹配时间标记采样起点 |
+| `"speech":true` | 按视频时长请求第一音轨的前后各 12 秒，视频不超过 24 秒时请求整段。转为 16 kHz 单声道 PCM，按 30 毫秒帧检测语音 | FFmpeg、PocketSphinx 5.1.1 自带的美式英语模型。使用通用词典，命中时间标记请求起点。音轨较短时实际取样可能不足，页面另列取得的音频总时长 |
 
 例如将上例的文件项改为 `{"path":"_Incoming/Unknown.mkv","ocr":true,"speech":true,"subtitle":2}`。若只需要其中一项，删掉其他键。使用 OCR 时同时传 `--ocr-data` 和 `--ocr-lang`，其余请求省略这两个参数。语言代码用 `+` 连接，最多 8 种。下面在已按 [README](../README.md) 准备好的源码仓库中，单独为识别建立 Python 环境。安装工具和模型可能需要网络，准备好后可断网运行。
 
@@ -75,5 +77,7 @@ build/clues-venv/bin/python -m reelnester clues --config library.toml --targets 
 - `report.json` 和 `index.html` 包含相对路径、原复核依据、候选及采样统计。命令也会输出结果。采样字节数统计取回的帧、PCM 和字幕，不能用于估算磁盘实际读取量。
 
 请保护请求、日志、配置和整个报告目录。可以只保留原版软件和完整私有报告，在仅含 `state` 的配置下执行 `reelnester clues --config library.toml --replay 报告编号`。使用返回的 64 位十六进制编号。重放从已保留的命中重算候选并核对两种报告，无须媒体、目录文件、数据库或模型。若要复查识别本身、调整候选目录或换模型，需要在原件上重新取样。报告缺失或变化时先恢复完整备份，不要手改其中的内容。
+
+首轮评测提交 `d66a5e78` 生成的是预发布格式 `clues-v1`。当前格式为 `clues-v2`，增加了语音时长说明，重新取样会生成独立的编号。旧报告需用原版本重放。
 
 [同批盲测与资源记录](clues-blind.md)区分自动归档指标和人工复核提示。开发回归在仓库根运行 `mise exec -- python -B -m unittest tests.test_clues tests.test_clue_engines tests.test_clue_report`。

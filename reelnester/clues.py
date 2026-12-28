@@ -7,20 +7,23 @@ from tempfile import TemporaryDirectory
 
 from . import (
     arrival_groups,
+    audit,
     clue_candidates,
     clue_engines,
     clue_report,
     clue_subtitles,
+    discs,
     execution,
     filematch,
     layout,
     signals,
     subtitle_media,
 )
+from .catalog import title_key
 from .io import read, write, write_text
-from .tree import digest, require
+from .tree import digest, path_key, require
 
-_POLICY = "clues-v1"
+_POLICY = "clues-v2"
 
 
 def _temporary(path):
@@ -29,6 +32,45 @@ def _temporary(path):
     return arrival_groups._temporary(path) or any(
         arrival_groups._temporary(part + ".mkv") for part in Path(path).parts[:-1]
     )
+
+
+def _supplement(path):
+    """Apply the archive exclusions to loose intake files and nested release folders."""
+    item = Path(path)
+    folders = item.parts[:-1]
+    if audit._bonus(path) or discs._STRUCTURE.intersection(map(path_key, folders)):
+        return True
+    stem = audit._variant(path_key(item.stem))
+    title = stem[: signals.code(stem)[2]].rstrip(" ._-")
+    title = title_key(re.sub(r"[ ._-]+\(?(?:19|20)\d{2}\)?$", "", title))
+    for i, folder in enumerate(folders):
+        label = path_key(folder)
+        # A work at the standard library depth can itself be called "Bonus".
+        if i == 1 and folders[0] in signals.TYPES and label == title and label in {"extra", "bonus"}:
+            continue
+        if audit._variant(label) in audit._BONUS:
+            return True
+    # Keep ordinary words in "Extra Time" and "The Bonus". The caller's
+    # candidate catalogue is never evidence that a supplement is the feature.
+    names = {title_key(re.sub(r" \([0-9]{4}\)$", "", f)) for f in folders}
+    if title_key(stem) in names:
+        return False
+    for match in re.finditer(r"(^|[._ -]+)([^._ -]+)", stem):
+        if match[2] not in audit._BONUS:
+            continue
+        tail = stem[match.end() :].lstrip("._ -")
+        if tail and not arrival_groups._release_tag(tail):
+            continue
+        prefix = audit._variant(stem[: match.start()])
+        return (
+            not prefix
+            or match[2] not in {"extra", "bonus"}
+            or "-" in match[1]
+            or title_key(prefix) in names
+            or signals.code(prefix)[1] is not None
+            or bool(re.search(r"\b(?:19|20)\d{2}\)?$", prefix))
+        )
+    return False
 
 
 def _selected(index, plan, bundle, request):
@@ -44,6 +86,7 @@ def _selected(index, plan, bundle, request):
             and plan["entries"][path]["status"] == "review"
             and path not in incomplete
             and not _temporary(path)
+            and not _supplement(path)
             and not {"样片或花絮", "蓝光原盘"}.intersection(pending[path].flags),
             "select an ordinary, completed video in the current review list",
         )

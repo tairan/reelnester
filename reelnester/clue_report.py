@@ -23,7 +23,7 @@ def _match(match):
     hours, minutes = divmod(minutes, 60)
     stream = match["stream"]
     label = "外挂" if stream.casefold().endswith(".srt") else "轨道"
-    when = "采样起点 " if match["source"] == "speech" else ""
+    when = "请求起点 " if match["source"] == "speech" else ""
     return (
         f'<p class="match"><span>{_SOURCES[match["source"]]} · {when}'
         f"{hours:02}:{minutes:02}:{seconds:02}.{ms:03}</span>　{label} {_value(stream)}"
@@ -56,11 +56,16 @@ def _source(source):
     name = _SOURCES[source["source"]]
     state = _STATES[source["status"]]
     scopes = "、".join(map(_value, source["scopes"]))
-    scope = f"<p>范围　{scopes}</p>" if scopes else ""
+    speech = source["source"] == "speech"
+    label = "请求区间" if speech else "范围"
+    scope = f"<p>{label}　{scopes}</p>" if scopes else ""
     counts = []
     measured = source["status"] in ("ok", "empty")
     if measured or source["sample_bytes"]:
         counts.append(f"采样 {source['sample_bytes']:,} 字节")
+        if speech:
+            # The first track may end before the video. Input is mono 16 kHz s16le.
+            counts.append(f"实际音频共 {source['sample_bytes'] / 32_000:.3f} 秒")
     if measured or source["observed"]:
         counts.append(f"观测 {source['observed']:,} 条")
     metrics = f"<p>{' · '.join(counts)}</p>" if counts else ""

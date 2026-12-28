@@ -111,6 +111,20 @@ class ClueReportTests(unittest.TestCase):
         for text in ("不应显示的原始对白", "reelnester apply", "已确认归属", "置信度", 'href="#none"'):
             self.assertNotIn(text, html)
 
+    def test_short_audio_distinguishes_requested_window_from_actual_duration(self):
+        report = sample()
+        report["items"][0]["sources"][0].update(
+            source="speech",
+            status="empty",
+            sample_bytes=32_000,
+            scopes=["第一音轨", "0.000–10.000 秒"],
+            observed=0,
+        )
+        html = render(report)
+        self.assertIn("请求区间", html)
+        self.assertIn("0.000–10.000 秒", html)
+        self.assertIn("实际音频共 1.000 秒", html)
+
     def test_conflicts_and_incomplete_measurements_retain_all_candidates(self):
         report = sample()
         item = report["items"][0]

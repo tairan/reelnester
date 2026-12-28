@@ -53,8 +53,8 @@ def inspect(root, rows, plan, sources, path, track, video):
     if max(end for _, end, _ in cues) > video["duration_ms"]:
         return dict(record, reason="字幕事件超出视频轨时长")
     if external:
-        tags = companions.subtitle_tags(track, sources[track]["language_suffix"])
-        if subtitles._language_conflict(list(companions.languages(tags)), cues):
+        _, labels = subtitles.language_evidence(track, sources[track])
+        if subtitles._language_conflict(labels, cues):
             return dict(record, reason="外挂字幕标注与正文语言冲突")
     record["engine"] = dict(
         name="SubRip",

@@ -136,6 +136,57 @@ class Workflow(unittest.TestCase):
         for folder in ("Box.part", "Box.tmp", "Box.download", "Box.partial.1080p"):
             self.assertTrue(clues._temporary(f"_Incoming/{folder}/Leaf/Unknown.mkv"), folder)
 
+    def test_supplement_words_in_full_titles_are_not_automatically_excluded(self):
+        for path in (
+            "_Incoming/Extra.Time",
+            "_Incoming/The.Bonus",
+            "_Incoming/Bonus.Round",
+            "_Incoming/Bonus.S01E01",
+            "_Incoming/Bonus (2020)/Bonus.1080p",
+            "_Incoming/Film [1080p Edition=Bonus]",
+            "Movies/Bonus/Bonus",
+            "Movies/Bonus/Bonus (2021)",
+            "Movies/Extra/Extra.2021.1080p",
+            "TV Shows/Bonus/Season 01/Bonus.S01E01",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(clues._supplement(path + ".mkv"))
+
+    def test_nested_and_loose_supplements_are_rejected_before_reading(self):
+        files = [
+            "Unknown/样片/D1",
+            "Unknown/Extras/Leaf/E1",
+            "Unknown/Extras.1080p/Leaf/E2",
+            "Unknown/样片 [1080p HDR]/Leaf/D2",
+            "Unknown/Sample/Leaf/F1",
+            "Unknown/Unknown-featurette",
+            "Unknown/Unknown.1080p-预告片",
+            "Unknown/Unknown-花絮 [2160p DV]",
+            "Unknown/Bonus/Leaf",
+            "Unknown/Unknown.Bonus",
+            "Extra.1080p",
+            "Extras/Leaf/E1",
+            "预告片/Unknown",
+            "Bonus",
+            "Unknown-featurette",
+            "Unknown-Extra",
+            "Unknown-花絮.1080p.WEB-DL",
+            "B1.S01E01.Bonus",
+        ]
+        for name in files:
+            p = self.root / "_Incoming" / f"{name}.mkv"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"video")
+            p.with_suffix(".en.srt").write_bytes(_srt("Night Ferry"))
+        pipeline.run("all", self.settings)
+        for name in files:
+            path = f"_Incoming/{name}"
+            self.request["items"] = [dict(path=path + ".mkv", subtitle=path + ".en.srt")]
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "completed video"):
+                self.generate()
+        self.header.assert_not_called()
+        self.assertFalse((self.state / "clues").exists())
+
     def test_temporary_markers_before_release_labels_never_reach_decoders(self):
         markers = ["tmp", "partial.HR-HDTV", "download.1080p", "part.1080p", "Part.2.1080p"]
         names = [str(Path(UNKNOWN).with_name(f"Unknown.{tag}.mkv")) for tag in markers]
@@ -214,6 +265,29 @@ class Workflow(unittest.TestCase):
             self.header.assert_called_with(
                 self.root, UNKNOWN, unittest.mock.ANY, native=True, read_cues=False
             )
+
+    def test_shared_bilingual_markers_do_not_become_single_language_vetoes(self):
+        cues = "".join(f"{i}\n00:00:0{i},000 --> 00:00:0{i},500\n蓝色天文台\n\n" for i in range(1, 7))
+        self.request["items"] = []
+        for i, (shared, tail) in enumerate(
+            [
+                ("chseng", "eng"),
+                ("chteng", "en"),
+                ("chsengyy", "en"),
+                ("zh-Hant", "eng"),
+                ("zh-Hans", "en.forced"),
+                ("", "en"),
+            ]
+        ):
+            stem = f"_Incoming/Case{i}" + ("." + shared if shared else "")
+            path, side = stem + ".mkv", stem + "." + tail + ".srt"
+            (self.root / path).write_bytes(b"movie")
+            (self.root / side).write_text(cues, encoding="utf-8")
+            self.request["items"].append(dict(path=path, subtitle=side))
+        pipeline.run("all", self.settings)
+        items = self.generate()["items"]
+        self.assertEqual([x["status"] for x in items], ["unique"] * 5 + ["unavailable"])
+        self.assertIn("语言冲突", items[-1]["sources"][0]["reason"])
 
     def test_unrelated_or_vetoed_subtitles_are_not_read(self):
         with patch.object(subtitle_media, "read_external", side_effect=AssertionError):
