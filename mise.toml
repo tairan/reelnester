@@ -42,6 +42,10 @@ run = "python tools/build_release.py"
 description = "Preview a sample in ./demo-state or a fresh --state directory"
 run = "python -m reelnester demo --state ./demo-state"
 
+[tasks.index]
+description = "Reconcile a local library index or inspect its most recent changes"
+run = "python -m reelnester index"
+
 [tasks.scan]
 description = "Save a recursive inventory without moving media"
 run = "python -m reelnester scan"

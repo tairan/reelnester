@@ -56,6 +56,7 @@ mise run preview -- --config ./library.toml --online
 | 格式化、静态检查、测试 | `mise run format`、`mise run lint`、`mise run test` |
 | 完整开发检查、独立执行演练 | `mise run check`、`mise run smoke` |
 | [量化验收与故障演练](docs/benchmark.md) | `mise run benchmark` |
+| [大规模目录对账](docs/index.md) | `mise run index -- --config ./library.toml`，加 `--changes` 查看最近一批差异 |
 | 分步准备清单 | `mise run scan`、`mise run fetch`、`mise run dry-run`、`mise run verify` |
 | [审计已有归档](docs/audit.md) | `mise run audit -- --config ./library.toml`，打开状态目录中的 `audit/review.txt` |
 | [预览 NFO 和海报补全](docs/metadata.md) | `mise run metadata -- --config ./library.toml --targets ./targets.json`，按输出的路径查看离线预览 |

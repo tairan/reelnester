@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from . import execution
-from .config import configure
+from .config import configure, index_settings
 from .demo import prepare
 from .pipeline import run
 
@@ -96,6 +96,16 @@ def parser():
             cmd.add_argument("--fingerprint", required=True, help="full fingerprint from preflight")
         if name in {"status", "resume", "rollback"}:
             cmd.add_argument("--run-id", required=name != "status", help="journal run ID")
+    idx = commands.add_parser("index", help="reconcile a local filesystem index without media changes")
+    idx.add_argument("--config", type=Path, required=True)
+    idx.add_argument("--rebuild", action="store_true", help="recompute every record and NFO")
+    idx.add_argument("--confirm-empty", metavar="TREE_ID", help="confirm an intentional total removal")
+    idx.add_argument(
+        "--changes", action="store_true", help="read the last nonempty change batch offline"
+    )
+    idx.add_argument("--batch", type=int, help="require this change batch number")
+    idx.add_argument("--after", type=int, help="continue after this sequence in --batch")
+    idx.add_argument("--limit", type=int, help="page size, 1 to 1000")
     meta = commands.add_parser("metadata", help="preview or export missing NFO files and posters")
     meta.add_argument("--config", required=True, type=Path)
     meta.add_argument("--targets", required=True, type=Path, help="local JSON folder and ID mapping")
@@ -116,6 +126,11 @@ def main(argv=None):
     try:
         if command == "demo":
             result = run("all", prepare(args["state"]))
+        elif command == "index":
+            from . import index
+
+            settings = index_settings(args.pop("config"), changes=args["changes"])
+            result = index.command(settings, **args)
         elif command == "metadata":
             from . import metadata
 
