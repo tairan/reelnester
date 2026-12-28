@@ -62,7 +62,7 @@ class _Evidence:
         """Follow damage on the physical file before considering a replacement at its old path."""
         if issue["code"] == "duplicate":
             remaining = self.survivor(issue, other)
-            return remaining and remaining["paths"][0]
+            return remaining and remaining.get("hash_path")
         path = issue["path"]
         first = self.files.get(path)
         found = first and other.by_identity.get(_stamp(first))
@@ -145,7 +145,7 @@ class _Evidence:
             )
         if code == "duplicate":
             remaining = self.survivor(issue, other)
-            if not remaining:
+            if not remaining or not remaining.get("hash_path"):
                 return False
             if remaining["zones"] == ["quarantine"]:
                 return (
@@ -153,6 +153,8 @@ class _Evidence:
                     and other.isolated(remaining)
                     and all(self.isolated(f) for f in self.by_hash[issue["sha256"]])
                 )
+            if remaining["hash_path"] not in other.report["checks"]:
+                return False
             require_decode = any(
                 self.report["checks"].get(p, {}).get("deep") == "failed" or p in self.decode_due
                 for p in issue["paths"]

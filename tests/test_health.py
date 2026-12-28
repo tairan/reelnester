@@ -461,6 +461,46 @@ class HealthTests(unittest.TestCase):
         self.assertIn("duplicate", codes(current, "unverified"))
         self.assertNotIn("duplicate", codes(current, "fixed"))
 
+    def test_only_an_archive_feature_can_supply_a_playable_survivor(self):
+        self.add(EP, b"independent")
+        kept = "_Review/Duplicates/kept.mkv"
+        self.add(kept)
+        for alias in [
+            FILM[:-4] + "-trailer.mkv",
+            FILM[:-4] + ".sample.mkv",
+            FILM[:-4] + ".partial.mkv",
+            f"{fixtures.MINT}/Extras/copy.mkv",
+            FILM[:-4] + ".mp4",
+        ]:
+            with self.subTest(alias=alias):
+                link = self.add(alias, link=kept)
+                original = self.add(FILM)
+                self.scan(hash_duplicates=True)
+                original.unlink()
+                report = self.scan(hash_duplicates=True)
+                link.unlink()
+                if alias.endswith(".mp4"):
+                    self.assertIn("duplicate", codes(report, "fixed"))
+                else:
+                    self.assertIn("duplicate", codes(report, "unverified"))
+                    self.assertNotIn("duplicate", codes(report, "fixed"))
+
+    def test_resolution_reason_cites_the_actual_video_even_if_another_alias_sorts_first(self):
+        self.add(EP, b"independent")
+        for video in (FILM, "_Review/Duplicates/kept.mkv"):
+            with self.subTest(video=video):
+                original = self.add(video)
+                alias = self.add(str(Path(video).with_name("A.gif")), link=video)
+                copy = self.add("_Review/Duplicates/copy.mkv")
+                self.scan(hash_duplicates=True)
+                copy.unlink()
+                current = self.scan(hash_duplicates=True)
+                alias.unlink()
+                original.unlink()
+                duplicate = next(i for i in current["trend"]["fixed"] if i["code"] == "duplicate")
+                self.assertIn(video, duplicate["reason"])
+                self.assertNotIn("A.gif", duplicate["reason"])
+
     def test_quarantine_requires_complete_hash_coverage_and_an_unchanged_survivor(self):
         self.add(EP, b"independent")
         kept = self.add("_Review/Duplicates/a.mkv")

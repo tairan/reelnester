@@ -58,7 +58,12 @@ def _physical(device, rows, videos):
 def _hash(root, rows, files, videos, enabled):
     sizes = defaultdict(dict)
     for file in files:
-        path = next((p for p in file["paths"] if p in videos), None)
+        # Keep the actual candidate for repair evidence. Non-feature aliases
+        # must never substitute for a missing video or a verified copy.
+        path = min(
+            (p for p in file["paths"] if p in videos), key=lambda p: _zone(p) != "library", default=None
+        )
+        file["hash_path"] = path
         if path and file["size"]:
             sizes[file["size"]][path] = file
             file["hash_status"] = "unique_size"
