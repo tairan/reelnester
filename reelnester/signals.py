@@ -434,8 +434,8 @@ def _extract_one(path, multi, nfos, en, stream, disc=False):
     )
 
 
-def extract(rows, streams):
-    """Index the full context before selecting new, changed and pending files."""
+def extract(rows, streams, *, include=()):
+    """Select new, changed and pending files, plus explicit paths for comparison only."""
     discs = disc_members(rows)
     by_folder = defaultdict(list)
     scoped = defaultdict(list)
@@ -461,5 +461,5 @@ def extract(rows, streams):
         )
         for folder, files in sorted(by_folder.items())
         for p in sorted(files)
-        if eligible(p, rows[p])
+        if eligible(p, rows[p]) or p in include
     }

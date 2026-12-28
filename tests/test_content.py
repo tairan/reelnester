@@ -225,3 +225,37 @@ class ArchivedCutTests(unittest.TestCase):
                 self.assertEqual(pairs[0]["basis"], "work")
                 self.assertNotEqual(*pairs[0]["cuts"])
                 self.assertEqual({pairs[0]["left"], pairs[0]["right"]}, {old, new})
+
+    def test_incremental_names_include_library_without_archived_queries_or_old_pairs(self):
+        from reelnester.config import Settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "media"
+            folder = "TV Shows/Silver Lake (2021)/Season 01/"
+            movie = "Movies/Silver Lake (2021)/Silver Lake (2021).mkv"
+            episode = folder + "Silver Lake (2021) - S01E02.mkv"
+            older = folder + "Silver Lake (2021) - S01E02 [720p].mkv"
+            unrelated = folder + "Silver Lake (2021) - S01E03.mkv"
+            current = "_Incoming/Silver Lake (2021) - S01E02.mp4"
+            incoming = "_Incoming/Silver Lake (2021).mp4"
+            for i, p in enumerate((movie, episode, older, unrelated), 1):
+                (root / p).parent.mkdir(parents=True, exist_ok=True)
+                (root / p).write_bytes(b"X" * i)
+            config = Settings(root=str(root), state=Path(tmp) / "scratch")
+            scan = pipeline.run("scan", config)["scan_id"]
+            (root / "_Incoming").mkdir()
+            for p in (current, incoming):
+                (root / p).write_bytes(p.encode())
+            config = replace(config, baseline_scan=scan)
+            pipeline.run("all", config)
+            baseline = read(config.state / "plan.json")
+            queries = read(config.state / "evidence.json")["queries"]
+            with patch("reelnester.avmatch.measure", return_value={"error": "tool_missing"}):
+                pipeline.run("all", replace(config, compare_content=True))
+            plan = read(config.state / "plan.json")
+            self.assertEqual(plan["entries"], baseline["entries"])
+            self.assertEqual(read(config.state / "evidence.json")["queries"], queries)
+            self.assertCountEqual(
+                [(item["left"], item["right"], item["basis"]) for item in plan["content"]["pairs"]],
+                [(movie, incoming, "name"), (episode, current, "name"), (older, current, "name")],
+            )

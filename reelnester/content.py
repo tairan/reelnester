@@ -4,7 +4,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import avmatch, filematch, layout
-from .signals import SKIP_SAMPLE, TYPES, VIDEO, disc_members
+from .signals import SKIP_SAMPLE, TYPES, VIDEO, disc_members, extract
 from .tree import path_key, require, reserved_path
 
 POLICY = "content-v1"
@@ -30,10 +30,6 @@ def _candidates(rows, signals, decisions, catalog):
             continue
         if path in signals:
             active.add(path)
-            signal = signals[path]
-            for title in signal.file_names:
-                key = (path_key(title), signal.kind, signal.season, signal.episode)
-                buckets["name"][key].add(path)
             cuts[path] = layout.edition(path, decisions[path].media or {})
         elif row["change"] == "unchanged" and item.parts[0] in TYPES:
             cuts[path] = layout.archived_edition(path)
@@ -41,6 +37,15 @@ def _candidates(rows, signals, decisions, catalog):
             continue
         buckets["size"][row["size"]].add(path)
         buckets["inode"][row["inode"]].add(path)
+    # Unchanged library videos can lack a verified ID. Use the same title parser
+    # without feeding those files into the provider queries or the resolver.
+    archived = cuts.keys() - active
+    hints = extract(rows, {}, include=archived) if archived else signals
+    for path in cuts:
+        signal = hints[path]
+        for title in signal.file_names:
+            key = (path_key(title), signal.kind, signal.season, signal.episode)
+            buckets["name"][key].add(path)
     for group in layout.groups(rows, decisions, catalog, best=True, compare_cuts=True):
         # Merge cut labels only for comparison, never for choosing a primary.
         buckets["work"][group.slot].update(p for p in group.members if p in cuts)
