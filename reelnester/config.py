@@ -14,6 +14,7 @@ _OUTPUTS = (
     "audit",
     "health",
     "picture",
+    "remux",
     "subtitle-copies",
     "metadata",
     "policy",

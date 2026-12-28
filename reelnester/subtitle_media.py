@@ -3,12 +3,12 @@
 import json
 import os
 import re
-import selectors
 import subprocess
 import time
 from pathlib import Path
 
 from . import filematch, probe, subtitle_text
+from .media_process import capture as _capture
 from .tree import require
 
 _MAX_BYTES = 8 * 1024 * 1024
@@ -33,39 +33,6 @@ def read_external(root: Path, path: str, row: dict, *, native: bool) -> bytes:
         require(len(data) == before[2] and filematch._key(os.fstat(fd)) == before, "subtitle changed")
     require(filematch.identity(root, path, row, native=native) == before, "subtitle replaced")
     return data
-
-
-def _capture(args, *, limit, timeout):
-    """Bound stdout while reading it. With -v error any stderr invalidates the whole result."""
-    deadline = time.monotonic() + timeout
-    data = bytearray()
-    with (
-        selectors.DefaultSelector() as pipes,
-        subprocess.Popen(
-            args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        ) as proc,
-    ):
-        try:
-            pipes.register(proc.stdout, selectors.EVENT_READ)
-            pipes.register(proc.stderr, selectors.EVENT_READ)
-            while pipes.get_map():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(args[0], timeout)
-                for key, _ in pipes.select(remaining):
-                    chunk = os.read(key.fd, 65536)
-                    if not chunk:
-                        pipes.unregister(key.fileobj)
-                        continue
-                    require(key.fileobj is proc.stdout, "media tool reported errors")
-                    require(len(data) + len(chunk) <= limit, "media output exceeded limit")
-                    data.extend(chunk)
-            require(proc.wait(timeout=max(0, deadline - time.monotonic())) == 0, "media tool failed")
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-    return bytes(data)
 
 
 def _duration(video, container):

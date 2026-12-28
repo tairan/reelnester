@@ -94,6 +94,10 @@ run = "python -m reelnester health"
 description = "Compare aligned picture samples or replay a saved diagnostic"
 run = "python -m reelnester picture"
 
+[tasks.remux]
+description = "Review tracks and export a separately verified MKV without re-encoding"
+run = "python -m reelnester remux"
+
 [tasks.subtitle-copy]
 description = "Export one reviewed fixed offset as a separate SRT outside the library"
 run = "python -m reelnester subtitle-copy"

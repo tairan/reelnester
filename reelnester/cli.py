@@ -170,6 +170,19 @@ def parser():
     source.add_argument("--online", action="store_true", help="allow TMDB on cache miss for preview")
     source.add_argument("--bundle", type=Path, help="read an offline metadata bundle")
     meta.add_argument("--fingerprint", help="export an exact preview outside the library, offline")
+    remix = commands.add_parser("remux", help="compare tracks or export a separately verified MKV")
+    remix.add_argument("--config", required=True, type=Path)
+    action = remix.add_mutually_exclusive_group(required=True)
+    action.add_argument("--donor", help="relative path of the second MKV in a selected pair")
+    remix.add_argument(
+        "--track",
+        type=int,
+        action="append",
+        dest="tracks",
+        help="donor stream index to append (repeat in order, omit to list tracks)",
+    )
+    action.add_argument("--confirm", metavar="FINGERPRINT", help="export or resume this exact proposal")
+    action.add_argument("--rollback", metavar="FINGERPRINT", help="withdraw only the verified export")
     copy = commands.add_parser("subtitle-copy", help="export one reviewed offset as a separate SRT")
     copy.add_argument("--config", type=Path, required=True)
     copy.add_argument("--plan-id", required=True, help="full verified preview ID")
@@ -216,6 +229,10 @@ def main(argv=None):
             from . import metadata
 
             result = metadata.command(configure(args.pop("config")), **args)
+        elif command == "remux":
+            from . import remux
+
+            result = remux.command(configure(args.pop("config")), **args)
         elif command == "subtitle-copy":
             from .subtitles import export_copy
 
