@@ -49,6 +49,7 @@ class Settings:
     probe: bool = False
     web: bool = False
     best_version: bool = False
+    compare_content: bool = False
 
     @property
     def source(self):
@@ -79,7 +80,11 @@ class Settings:
         )
         require(not (self.baseline_scan and self.archive), "select one baseline")
         require(
-            not (self.host and (self.probe or self.best_version) and not self.probe_root),
+            not (
+                self.host
+                and (self.probe or self.best_version or self.compare_content)
+                and not self.probe_root
+            ),
             "SSH probing needs a local probe_root",
         )
         return self
@@ -105,7 +110,7 @@ def _values(raw, base):
     for key, item in raw.items():
         if item is None:
             continue
-        if key in ("web", "probe", "best_version"):
+        if key in ("web", "probe", "best_version", "compare_content"):
             require(type(item) is bool, f"{key} must be a boolean")
         else:
             require(isinstance(item, str) and item.strip(), f"{key} requires a nonempty string")

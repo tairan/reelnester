@@ -37,6 +37,12 @@ def parser():
             cmd.add_argument("--baseline-scan", help="explicit previous inventory ID")
         if name in ("fetch", "all"):
             cmd.add_argument(
+                "--compare-content",
+                default=None,
+                action="store_true",
+                help="compare candidate files and sample local audio/video for review only",
+            )
+            cmd.add_argument(
                 "--best-version",
                 default=None,
                 action="store_true",

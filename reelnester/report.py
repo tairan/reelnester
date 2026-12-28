@@ -118,6 +118,123 @@ def _row(src, dst, category, review, reason, detail, version=None):
     )
 
 
+_FILE_RELATIONS = {
+    "identical": "独立副本 · 完整摘要相同",
+    "same_digest": "读取端完整摘要相同",
+    "hardlink": "同一文件的硬链接",
+    "different": "文件字节不同",
+    "unknown": "文件关系未确认",
+}
+_CONTENT = {
+    "exact": "字节相同，无需音画抽样",
+    "transcode": "同内容转码或换封装候选",
+    "intro": "主体相似，核对片头",
+    "tail": "疑似缺尾，核对片尾",
+    "cut": "偏移发生变化，核对剪辑",
+    "partial": "仅部分片段相似",
+    "different": "未发现一致的音画片段",
+    "uncertain": "证据不足，请人工核对",
+}
+_CAUSES = {
+    "tool_missing": "缺少媒体工具",
+    "timeout": "抽样超时",
+    "invalid_media": "未取得有效媒体信息",
+    "too_short": "时长不足",
+    "duration_gap": "时长差超出抽样范围",
+    "decode_failed": "片段解码失败",
+    "low_information": "窗口信息不足",
+    "repeated": "窗口重复",
+}
+
+
+def _comparison(pair, digests):
+    a, b = pair["left"], pair["right"]
+    av = pair.get("av", {})
+    verdict = _CONTENT[pair["verdict"]]
+    cuts = pair["cuts"]
+    if pair["cut_conflict"]:
+        verdict = "剪辑标签不同，请核对 · " + verdict
+    reason = _CAUSES.get(av.get("error"))
+    if reason:
+        verdict += f"（{reason}）"
+    basis = {
+        "inode": "相同文件编号",
+        "work": "同一作品或季集",
+        "name": "名称与分集线索",
+        "size": "文件等长",
+    }[pair["basis"]]
+    left, right = pair["sizes"]
+    lines = [f"<p>筛选依据　{basis} · A {left:,} 字节 · B {right:,} 字节</p>"]
+    for key, path, cut, state in zip(("A", "B"), (a, b), cuts, pair["states"], strict=True):
+        if state != "ok":
+            note = "文件身份已变化" if state == "mismatch" else "未能读取"
+            lines.append(f"<p>{key}　{note}，请重新扫描。</p>")
+        if cut:
+            lines.append(f"<p>{key} 版标签　{_text(cut)}</p>")
+        if path in digests and left == right and pair["file"] not in {"unknown", "hardlink"}:
+            lines.append(f"<p>{key} · SHA-256　<code>{_text(digests[path])}</code></p>")
+    if av.get("windows"):
+        lines.append("<p>抽样起点与时长以秒计。偏移为 B 的起点减去 A 的起点。</p>")
+        lines.append(
+            '<table class="windows"><thead><tr><th>A 起点</th><th>时长</th><th>偏移</th><th>音频</th><th>画面</th></tr></thead><tbody>'
+        )
+        for w in av["windows"]:
+            lines.append("<tr>")
+            for key in ("start", "duration", "offset", "audio", "video"):
+                value = w.get(key)
+                cell = "—" if value is None else format(value, "+.3f" if key == "offset" else ".3f")
+                lines.append(f"<td>{cell}</td>")
+            lines.append("</tr>")
+        lines.append("</tbody></table>")
+        for key, title in (("uncovered_head", "片头未覆盖"), ("uncovered_tail", "片尾未覆盖")):
+            if key in av:
+                x, y = av[key]
+                lines.append(f"<p>{title}　A {x:g} 秒 · B {y:g} 秒</p>")
+    return (
+        '<details class="pair"><summary>'
+        f"<strong>{_FILE_RELATIONS[pair['file']]}</strong> · {_text(verdict)}"
+        f"{_path(a, 'A')}{_path(b, 'B')}</summary>{''.join(lines)}</details>"
+    )
+
+
+def _comparison_panel(content):
+    if not content:
+        return ""
+    pairs = content["pairs"]
+    count = f"{len(pairs)} 对"
+    if content["limited"]:
+        count += " · 已达上限，其余未测"
+    notice = "仅供核查，不影响选版与去向。音画抽样不覆盖整片，不能证明字节相同。"
+    if not content["native"]:
+        notice += "挂载端的读取结果不能确认远端的硬链接关系。"
+    return (
+        f'<details class="panel compare"><summary>内容比对　{count}</summary>'
+        f'<p class="hint">{notice}</p>'
+        + "".join(_comparison(pair, content["digests"]) for pair in pairs)
+        + "</details>"
+    )
+
+
+_COMPARE_CSS = """
+.compare{margin:0 0 22px;overflow-wrap:anywhere}
+.compare summary{padding:13px 20px}
+.compare>summary,.pair>summary>strong{color:var(--green);font-weight:650}
+.compare p{padding:0 20px;margin:4px 0 12px;font-size:14px}
+.pair{border-top:1px solid var(--line)}
+.pair .line{display:flex;gap:9px;margin-top:5px;font-size:14px}
+.pair .path{min-width:0}.pair .line strong{color:#1c3333}
+.pair code{font-size:12px;word-break:break-all}
+.windows{border-collapse:collapse;width:calc(100% - 40px);max-width:620px;margin:12px 20px;
+ font-size:14px;font-variant-numeric:tabular-nums;text-align:right}
+.windows th,.windows td{padding:4px;border-bottom:1px solid var(--line)}
+.windows th{background:#f4f7f6;color:var(--muted)}
+@media(max-width:540px){
+ .compare summary,.compare p{padding-inline:12px}.windows{width:calc(100% - 16px);font-size:12px;margin-inline:8px}
+ .windows th,.windows td{padding:4px 1px}
+}
+"""
+
+
 def _policy(source):
     return "'sha256-" + b64encode(sha256(source.encode()).digest()).decode() + "'"
 
@@ -128,6 +245,8 @@ def render(plan, review) -> str:
     total = changed = pending = videos = system = 0
     items = review["items"]
     entries = plan["entries"]
+    comparison = _comparison_panel(plan.get("content"))
+    css = _CSS + (_COMPARE_CSS if comparison else "")
     groups = plan.get("selections", {})
     versions, alternatives = _versions(entries, groups)
     version_tab = ""
@@ -163,10 +282,10 @@ def render(plan, review) -> str:
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; style-src {_policy(_CSS)}; script-src {_policy(_JS)}">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; style-src {_policy(css)}; script-src {_policy(_JS)}">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>整理预览 · ReelNester</title>
-<style>{_CSS}</style>
+<style>{css}</style>
 </head>
 <body>
 <header><div class="wrap top">
@@ -185,7 +304,7 @@ def render(plan, review) -> str:
     <div><dt>路径调整</dt><dd>{changed:,}</dd><dd class="caption">含拟移入复核区的文件</dd></div>
     <div class="amber"><dt>待复核</dt><dd>{pending:,}</dd><dd class="caption">视频与附件合计</dd></div>
     <div class="amber"><dt>待核视频</dt><dd>{videos:,}</dd><dd class="caption">计入待复核总数</dd></div>
-  </dl>
+  </dl>{comparison}
   <section class="panel" aria-label="整理明细">
     <div id="controls" hidden>
       <nav class="tabs{" with-versions" if versions else ""}" aria-label="查看范围">

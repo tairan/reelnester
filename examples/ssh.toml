@@ -5,6 +5,8 @@ state = "./preview"
 web = false
 # Compare measured versions after identification. SSH requires probe_root.
 # best_version = true
+# Optional read-only file and audio/video comparison. SSH requires probe_root.
+# compare_content = true
 
 # If the same files are also mounted locally, ffprobe can inspect them here.
 # probe_root = "/mnt/library"

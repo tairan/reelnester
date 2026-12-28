@@ -196,6 +196,7 @@ def plan_library(
     *,
     evidence_id="",
     quality=None,
+    content=None,
     review_hints=None,
     corrections=None,
 ):
@@ -235,6 +236,10 @@ def plan_library(
         plan["selections"] = selections
         stats["version_groups"] = len(selections)
         stats["version_members"] = sum(len(group["members"]) for group in selections.values())
+    if content is not None:
+        plan["content"] = content
+        stats["content_pairs"] = len(content["pairs"])
+        stats["content_limited"] = content["limited"]
     validate(index, plan)
     plan["plan_id"] = digest(plan)
     return plan, dict(plan_id=plan["plan_id"], items=review)
