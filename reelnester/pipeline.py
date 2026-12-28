@@ -434,18 +434,39 @@ def published(db, folder):
 
 
 def publish_revision(db, settings, bundle, result, command):
+    """Verify the candidate before it can replace a preview or become the newest evidence."""
     folder = settings.state
+    repeat = _replay(result.index, bundle, settings)
+    require(repeat == result, "offline replay differs from candidate")
+    projected, report = _assess(repeat, bundle, settings, live=True)
+    if not report["ok"]:
+        return report
     write(folder / "verification.json", dict(ok=False, status="pending", command=command))
     repository.freeze(db, bundle)
     repository.save_plan(db, result.plan)
     write(folder / "evidence.json", bundle)
     export(folder, result, full=True)
-    return verify(db, settings, live=True)
+    require(
+        published(db, folder) == (result.index, result.plan, bundle),
+        "published revision differs from candidate",
+    )
+    _check_exports(folder, result.index, result.plan, bundle, repeat)
+    _record_verification(folder, repeat, projected, report)
+    return report
 
 
 def verify(db, settings: Settings, *, live=False, publish=True):
     folder = settings.state
     index, plan, bundle = published(db, folder)
+    repeat = _replay(index, bundle, settings)
+    _check_exports(folder, index, plan, bundle, repeat)
+    projected, report = _assess(repeat, bundle, settings, live=live)
+    if publish:
+        _record_verification(folder, repeat, projected, report)
+    return report
+
+
+def _check_exports(folder, index, plan, bundle, repeat):
     require(index == read(folder / "index.json"), "published index differs from catalog")
     require(bundle == read(folder / "evidence.json"), "published evidence differs from catalog")
     require(_changes(plan) == read(folder / "changes.json"), "published changes differ from plan")
@@ -455,7 +476,6 @@ def verify(db, settings: Settings, *, live=False, publish=True):
             "published selections differ from plan",
         )
     require(bundle["streams"] == read(folder / "streams.json"), "probe report differs from evidence")
-    repeat = _replay(index, bundle, settings)
     require(
         repeat.plan == plan and repeat.review == read(folder / "review.json"),
         "offline replay differs, use the original version or run all again",
@@ -465,26 +485,31 @@ def verify(db, settings: Settings, *, live=False, publish=True):
         (folder / "review.html").read_text(encoding="utf-8") == render(repeat.plan, repeat.review),
         "HTML review differs from plan",
     )
+
+
+def _assess(repeat, bundle, settings, *, live):
     projected, checks = projection_checks(repeat, bundle, settings)
     report = dict(
-        plan_id=plan["plan_id"],
+        plan_id=repeat.plan["plan_id"],
         replayed=True,
         **checks,
         queries=len(bundle["queries"]),
         unavailable=sum(q["error"] is not None for q in bundle["queries"]),
         providers=dict(Counter(q["key"][0] for q in bundle["queries"])),
-        live=inventory.verify(index, settings.source) if live else None,
+        live=inventory.verify(repeat.index, settings.source) if live else None,
     )
     report["ok"] = (
         not report["projected_moves"]
         and report["review_retained"]
         and (not live or report["live"]["ok"])
     )
-    if publish:
-        export(folder / "repeat", repeat)
-        export(folder / "projected", projected)
-        write(folder / "verification.json", report)
-    return report
+    return projected, report
+
+
+def _record_verification(folder, repeat, projected, report):
+    export(folder / "repeat", repeat)
+    export(folder / "projected", projected)
+    write(folder / "verification.json", report)
 
 
 def _preview_evidence(db, state, scan_id, requested):

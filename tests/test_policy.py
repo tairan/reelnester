@@ -140,6 +140,48 @@ class PolicyTests(unittest.TestCase):
             self.trial(enable=fingerprint, **args)
         self.assertEqual(self.read_plan(), self.control)
 
+    def change_during_last_check(self, submit, active, candidate=None):
+        execution.run("preflight", self.settings)
+        files = {
+            p: p.read_bytes()
+            for p in self.state.rglob("*")
+            if p.suffix in {".html", ".json"} and p.is_file()
+        }
+        publish = pipeline.publish_revision
+
+        def change(*args):
+            (self.root / SUB).write_text("changed during final verification")
+            return publish(*args)
+
+        with patch.object(pipeline, "publish_revision", side_effect=change) as revision:
+            result = submit()
+        revision.assert_called_once()
+        self.assertFalse(result["ok"])
+        self.assertFalse(result.get("enabled", result.get("reverted")))
+        self.assertEqual(result["verification"]["live"]["changed"], [SUB])
+        self.assertEqual(self.read_plan(), active)
+        self.assertEqual(result["plan_id"], active["plan_id"])
+        for path, data in files.items():
+            self.assertEqual(path.read_bytes(), data, path.name)
+        if candidate:
+            with repository.catalog_db(self.state / "catalog.sqlite") as db:
+                with self.assertRaisesRegex(ValueError, "unknown plan"):
+                    repository.load_plan(db, candidate)
+        with self.assertRaisesRegex(ValueError, "live verification failed"):
+            execution.run("preflight", self.settings)
+
+    def test_failed_final_check_does_not_activate_or_record_the_candidate(self):
+        trial = self.trial()
+        self.change_during_last_check(
+            lambda: self.trial(enable=trial["fingerprint"]), self.control, trial["candidate_id"]
+        )
+
+    def test_failed_final_check_does_not_revert_the_active_policy(self):
+        active = self.enable()
+        self.change_during_last_check(
+            lambda: policy.command(self.settings, revert=active["plan_id"]), active
+        )
+
     def test_unknown_template_cannot_write_and_ssh_needs_read_authorization(self):
         self.rule("../{title}")
         with self.assertRaisesRegex(ValueError, "template"):

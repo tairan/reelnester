@@ -124,7 +124,9 @@ def command(settings, *, decisions=None, allow_ssh=False):
                 actions = request["actions"]
                 batch_decisions.expand(groups, actions)
                 if actions != plan.get("batch_review", {}).get("actions", {}):
-                    plan, verification = _replan(db, settings, original, base, actions)
+                    candidate, verification = _replan(db, settings, original, base, actions)
+                    if verification["ok"]:
+                        plan = candidate
             if verification["live"]["ok"]:
                 return _report(folder, plan, groups, verification)
             live = verification["live"]

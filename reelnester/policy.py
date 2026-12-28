@@ -63,7 +63,7 @@ def _publish(db, settings, prior, bundle, result):
     return dict(
         mode="dry-run",
         ok=verification["ok"],
-        plan_id=result.plan["plan_id"],
+        plan_id=result.plan["plan_id"] if verification["ok"] else prior["plan_id"],
         previous_plan_id=prior["plan_id"],
         verification=verification,
     )
@@ -82,7 +82,8 @@ def _restore(db, settings, index, plan, requested):
         and result.plan == repository.load_plan(db, policy["base_plan_id"]),
         "original policy inputs no longer reproduce the preview",
     )
-    return dict(_publish(db, settings, plan, original, result), reverted=True)
+    response = _publish(db, settings, plan, original, result)
+    return dict(response, reverted=response["ok"])
 
 
 def _trial(db, settings, index, plan, bundle, rules, history, truth):
