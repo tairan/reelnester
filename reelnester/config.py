@@ -12,6 +12,7 @@ from .tree import norm, require
 _OUTPUTS = (
     "arrivals",
     "audit",
+    "health",
     "subtitle-copies",
     "metadata",
     "policy",

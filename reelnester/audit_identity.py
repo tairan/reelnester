@@ -237,7 +237,7 @@ def _location(paths, root):
     return min(paths, key=lambda p: (p.count("/"), p), default=root)
 
 
-def inspect(rows, signals, store, as_of, prior, *, excluded=()):
+def inspect(rows, signals, store, as_of, prior, *, excluded=(), verified=None):
     """Check occupied slots before reporting gaps, even across multiple release folders."""
     require(store.offline, "library audit requires offline metadata")
     videos = defaultdict(list)
@@ -363,6 +363,17 @@ def inspect(rows, signals, store, as_of, prior, *, excluded=()):
             if work["kind"] == "tv":
                 occupied.add((ident, sig.season, sig.episode))
                 item = tables.get(sig.season, {}).get(sig.episode, {})
+            if verified is not None:
+                verified[path] = dict(
+                    kind=work["kind"],
+                    id=ident,
+                    name=work["name"],
+                    year=work.get("year", ""),
+                    season=sig.season,
+                    episode=sig.episode,
+                    episode_id=item.get("id") if work["kind"] == "tv" else None,
+                    edition=old.get("edition", ""),
+                )
             seconds = old.get("stream", {}).get("seconds") or item.get("runtime", 0) * 60
             if type(seconds) is int and seconds > 0:
                 expected[path] = seconds
@@ -405,5 +416,8 @@ def inspect(rows, signals, store, as_of, prior, *, excluded=()):
             continue
         for episode, item in sorted(table.items()):
             if (ident, season, episode) not in occupied:
-                issues.append(_gap(path, ident, item, as_of))
+                gap = _gap(path, ident, item, as_of)
+                if verified is not None:
+                    gap["episode_id"] = item["id"]
+                issues.append(gap)
     return issues, expected

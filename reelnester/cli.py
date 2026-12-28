@@ -23,6 +23,7 @@ def parser():
     )
     for name, description in (
         ("audit", "audit archived files offline and preview manual repairs"),
+        ("health", "compare local library health, space and upgrade candidates"),
         ("scan", "persist one read-only recursive inventory"),
         ("fetch", "freeze evidence for a saved inventory"),
         ("dry-run", "calculate an offline preview from frozen evidence"),
@@ -32,9 +33,9 @@ def parser():
         cmd = commands.add_parser(name, help=description, description=description)
         cmd.add_argument("--config", type=Path, help="TOML configuration file")
         cmd.add_argument("--state", help="local output folder outside the media tree")
-        if name in ("scan", "fetch", "all", "verify", "audit"):
+        if name in ("scan", "fetch", "all", "verify", "audit", "health"):
             cmd.add_argument("--root", help="library root")
-        if name == "audit":
+        if name in ("audit", "health"):
             cmd.add_argument("--as-of", metavar="YYYY-MM-DD", help="air date cutoff (default UTC today)")
             cmd.add_argument(
                 "--deep",
@@ -43,7 +44,19 @@ def parser():
                 metavar="RELATIVE_VIDEO",
                 help="also decode this exact archived video (repeat to select more)",
             )
-        if name in ("scan", "all", "audit"):
+        if name == "health":
+            cmd.add_argument(
+                "--hash-duplicates", action="store_true", help="hash equal-size video candidates in full"
+            )
+            cmd.add_argument(
+                "--target-height",
+                type=int,
+                choices=(720, 1080, 2160),
+                default=1080,
+                help="minimum resolution tier for the upgrade list",
+            )
+            cmd.add_argument("--redact", action="store_true", help="also export aggregate-only JSON")
+        if name in ("scan", "all", "audit", "health"):
             cmd.add_argument("--baseline-scan", help="explicit previous inventory ID")
         if name in ("fetch", "all"):
             cmd.add_argument("--orders", help="local JSON release orders by series and folder")
@@ -192,6 +205,13 @@ def main(argv=None):
             from .subtitles import export_copy
 
             result = export_copy(configure(args.pop("config")), **args)
+        elif command == "health":
+            from . import health
+
+            options = {
+                k: args.pop(k) for k in ("as_of", "deep", "hash_duplicates", "target_height", "redact")
+            }
+            result = health.command(configure(args.pop("config"), **args), **options)
         elif command == "audit":
             from . import audit
 

@@ -86,6 +86,10 @@ run = "python -m reelnester verify"
 description = "Audit existing archives and preview manual repairs offline"
 run = "python -m reelnester audit"
 
+[tasks.health]
+description = "Compare local library health, available versions and storage"
+run = "python -m reelnester health"
+
 [tasks.subtitle-copy]
 description = "Export one reviewed fixed offset as a separate SRT outside the library"
 run = "python -m reelnester subtitle-copy"
