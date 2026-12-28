@@ -204,6 +204,13 @@ def read_info(path):
     return clean_info(_inspect(path, _LIGHT))
 
 
+def read_sample_info(path):
+    """Sampling uses 0:V:0 and 0:a:0, independently of default-stream ranking."""
+    data = _inspect(path, _LIGHT)
+    audio = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), {})
+    return dict(clean_info(data), audio=_codec(audio))
+
+
 def read_quality(path):
     return clean_quality(_inspect(path, _QUALITY))
 

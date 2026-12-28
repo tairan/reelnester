@@ -113,7 +113,7 @@ def measure(left: Path, right: Path) -> dict:
     """Sample the shorter timeline, reporting offsets as right time minus left time in seconds."""
     record = dict(seconds=[], windows=[], uncertainty="unsampled_intervals")
     try:
-        info = [probe.read_quality(path) for path in (left, right)]
+        info = [probe.read_sample_info(path) for path in (left, right)]
         if not all(item.get("audio") and item.get("seconds") for item in info):
             return dict(record, error="invalid_media")
         seconds = record["seconds"] = [item["seconds"] for item in info]

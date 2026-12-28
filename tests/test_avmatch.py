@@ -86,7 +86,7 @@ class MeasurementTests(unittest.TestCase):
             return random.Random(start).randbytes(16 * 12 * 24)
 
         with (
-            patch.object(avmatch.probe, "read_quality", return_value=dict(seconds=36, audio=[{}])),
+            patch.object(avmatch.probe, "read_sample_info", return_value=dict(seconds=36, audio="aac")),
             patch.object(avmatch.alignment, "_samples", side_effect=noise),
             patch.object(avmatch.alignment, "_correlate", return_value=(0.25, -2)),
             patch.object(avmatch, "_frames", side_effect=frames),
@@ -99,13 +99,31 @@ class MeasurementTests(unittest.TestCase):
             self.assertEqual(window["video"], 1)
             self.assertLess(window["audio"], 0.85)
 
+    def test_cover_and_no_usable_audio_do_not_authorize_sampling(self):
+        cover = dict(codec_type="video", width=500, disposition={"attached_pic": 1})
+        picture = dict(codec_type="video", width=128, height=96, codec_name="mpeg4")
+        audio = dict(codec_type="audio", codec_name="aac")
+        for streams in ([cover, audio], [picture], [picture, dict(audio, codec_name="unknown"), audio]):
+            with (
+                self.subTest(streams=streams),
+                patch.object(
+                    avmatch.probe,
+                    "_inspect",
+                    return_value={"format": {"duration": "36.0"}, "streams": streams},
+                ),
+                patch.object(avmatch.alignment, "_samples") as samples,
+            ):
+                record = avmatch.measure(Path("a"), Path("b"))
+                self.assertEqual(record["error"], "invalid_media")
+                samples.assert_not_called()
+
     def test_probe_or_decoder_errors_remain_private_and_cannot_support_a_match(self):
         for failure, code in (
             (FileNotFoundError("private"), "tool_missing"),
             (subprocess.TimeoutExpired("private", 10), "timeout"),
             (subprocess.CalledProcessError(1, "private"), "decode_failed"),
         ):
-            with patch.object(avmatch.probe, "read_quality", side_effect=failure):
+            with patch.object(avmatch.probe, "read_sample_info", side_effect=failure):
                 record = avmatch.measure(Path("private-a"), Path("private-b"))
                 self.assertEqual(record["error"], code)
                 self.assertEqual(avmatch.classify(record), "uncertain")
@@ -113,9 +131,9 @@ class MeasurementTests(unittest.TestCase):
 
     def test_out_of_scope_duration_rejected_before_decoding(self):
         for lengths, code in (((9, 10), "too_short"), ((1000, 1121), "duration_gap")):
-            probes = [dict(seconds=n, audio=[{}]) for n in lengths]
+            probes = [dict(seconds=n, audio="aac") for n in lengths]
             with (
-                patch.object(avmatch.probe, "read_quality", side_effect=probes),
+                patch.object(avmatch.probe, "read_sample_info", side_effect=probes),
                 patch.object(avmatch.alignment, "_samples") as samples,
             ):
                 record = avmatch.measure(Path("a"), Path("b"))
@@ -135,7 +153,9 @@ class MeasurementTests(unittest.TestCase):
         ):
             with (
                 self.subTest(code=code),
-                patch.object(avmatch.probe, "read_quality", return_value=dict(seconds=36, audio=[{}])),
+                patch.object(
+                    avmatch.probe, "read_sample_info", return_value=dict(seconds=36, audio="aac")
+                ),
                 patch.object(avmatch.alignment, "_samples", return_value=clip),
                 patch.object(avmatch.alignment, "_correlate", return_value=(1, -5)),
                 patch.object(avmatch, "_frames", return_value=frames),

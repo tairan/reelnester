@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import subprocess
 import tempfile
 import unittest
 from itertools import pairwise
@@ -13,7 +14,7 @@ from tests.content_samples import generate
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires ffmpeg and ffprobe")
 class ContentMedia(unittest.TestCase):
     def test_window_evidence_and_offline_classification(self):
-        from reelnester import avmatch
+        from reelnester import avmatch, probe
 
         # Each expected class follows the edits in the generator. No measurements
         # or current classifier output are used to build the reference labels.
@@ -21,6 +22,42 @@ class ContentMedia(unittest.TestCase):
         records = {}
         with tempfile.TemporaryDirectory() as tmp:
             clips = generate(Path(tmp) / "素材")
+            # The first stream matches. A second, unrelated non-default angle
+            # prevents ranking but must not suppress advisory first-stream sampling.
+            angles = Path(tmp) / "angles.mkv"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-i",
+                    clips["base"],
+                    "-i",
+                    clips["different"],
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:v:0",
+                    "-map",
+                    "0:a:0",
+                    "-c",
+                    "copy",
+                    "-disposition:v:0",
+                    "0",
+                    "-disposition:v:1",
+                    "0",
+                    "-default_mode",
+                    "passthrough",
+                    angles,
+                ],
+                check=True,
+                timeout=30,
+            )
+            self.assertFalse(probe.read_quality(angles))
+            first_stream = avmatch.measure(angles, clips["transcode"])
+            self.assertEqual(avmatch.classify(first_stream), "transcode")
+            self.assertEqual(len(first_stream["windows"]), 5)
             # Both use the same pictures, one with a replacement audio track.
             same_picture = avmatch.measure(clips["different"], clips["mismatch"])
             for number, kind in enumerate(cases):
