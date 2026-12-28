@@ -269,6 +269,37 @@ class PictureTests(unittest.TestCase):
             self.result()
         self.measure.assert_not_called()
 
+    def test_replaced_byte_twin_cannot_keep_an_obsolete_compatibility_label(self):
+        (self.root / B).write_bytes((self.root / A).read_bytes())
+        self.preview()
+        self.assertEqual(read(self.state / "plan.json")["content"]["pairs"][0]["verdict"], "exact")
+        source = self.root / B
+        st = source.stat()
+        source.write_bytes(bytes(st.st_size))
+        os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns))
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            self.result()
+        self.assertFalse((self.state / "picture").exists())
+        self.tool.assert_not_called()
+
+    def test_unmeasured_hdr_pair_is_still_revalidated_before_publication(self):
+        self.streams[A]["hdr"] = "PQ"
+        self.preview()
+        render = picture.picture_report.render
+
+        def replace_source(report):
+            source = self.root / A
+            st = source.stat()
+            source.write_bytes(bytes(st.st_size))
+            os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns))
+            return render(report)
+
+        with patch.object(picture.picture_report, "render", side_effect=replace_source):
+            with self.assertRaisesRegex(ValueError, "identity changed"):
+                self.result()
+        self.tool.assert_not_called()
+        self.assertFalse(list((self.state / "picture").iterdir()))
+
     def test_media_or_plan_change_during_sampling_leaves_no_new_report(self):
         self.preview()
         old = self.result()

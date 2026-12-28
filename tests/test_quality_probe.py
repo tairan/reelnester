@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from itertools import permutations
 from pathlib import Path
@@ -319,6 +320,59 @@ class QualityAdapterTests(unittest.TestCase):
             os.utime(self.video, ns=(self.st.st_atime_ns, self.st.st_mtime_ns))
             self.assertEqual(self.read(), {})
             self.assertEqual(read.call_count, 2)
+
+    def rewrite_same_size(self):
+        # Allow the next ctime tick on filesystems with coarse update intervals.
+        time.sleep(0.025)
+        self.video.write_bytes(b"second")
+        os.utime(self.video, ns=(self.st.st_atime_ns, self.st.st_mtime_ns))
+        current = self.video.stat()
+        self.assertEqual(current.st_ino, self.st.st_ino)
+        self.assertEqual(current.st_size, self.st.st_size)
+        self.assertEqual(current.st_mtime_ns, self.st.st_mtime_ns)
+        self.assertNotEqual(current.st_ctime_ns, self.st.st_ctime_ns)
+
+    def test_native_repreview_measures_both_profiles_again_after_in_place_rewrite(self):
+        name = self.video.name
+        rows = {name: self.row}
+        for adapter, expected, measure in (
+            (
+                "read_info",
+                {"width": 1920},
+                lambda: probe.measure(rows, rows, self.root, self.cache)[name],
+            ),
+            ("read_quality", self.expected, self.read),
+        ):
+            with (
+                self.subTest(adapter=adapter),
+                patch.object(probe, adapter, side_effect=[expected, dict(expected, width=160)]),
+            ):
+                self.st = self.video.stat()
+                self.assertEqual(measure(), expected)
+                self.rewrite_same_size()
+                self.assertEqual(measure(), dict(expected, width=160))
+                self.assertEqual(measure(), dict(expected, width=160))
+
+    def test_offline_brief_mirror_cache_keeps_its_inventory_key(self):
+        brief = {"width": 1920}
+        with patch.object(probe, "read_info", return_value=brief) as read:
+            for _ in range(2):
+                self.assertEqual(
+                    probe.probe(self.video.name, self.row, self.root, self.cache, native=False),
+                    brief,
+                )
+                self.video.unlink(missing_ok=True)
+            read.assert_called_once()
+            self.assertEqual(probe.probe(self.video.name, self.row, self.root, self.cache), {})
+
+    def test_rewrite_during_native_quality_probe_is_not_cached(self):
+        def replace(_):
+            self.rewrite_same_size()
+            return self.expected
+
+        with patch.object(probe, "read_quality", side_effect=replace):
+            self.assertEqual(self.read(), {})
+        self.assertFalse(self.cache.exists())
 
     def test_pre_and_post_probe_check_prevents_caching_a_replacement(self):
         def swap(video):

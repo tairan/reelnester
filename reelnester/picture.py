@@ -40,7 +40,7 @@ def _unchanged(root, rows, identities):
 def _sample(pair, root, rows, tools):
     anchors, error = picture_pairs.anchors(pair)
     if error or picture_pairs.restriction(pair):
-        return {}
+        return
     paths = (pair["left"], pair["right"])
     identities = {p: f["identity"] for p, f in zip(paths, pair["files"], strict=True)}
     _unchanged(root, rows, identities)
@@ -59,7 +59,6 @@ def _sample(pair, root, rows, tools):
             root / paths[0], root / paths[1], anchors, pair["probes"]
         )
         _unchanged(root, rows, identities)
-    return identities
 
 
 def _compare(pair):
@@ -194,9 +193,17 @@ def command(settings):
     index, plan, bundle = execution.reviewed_preview(settings)
     start = monotonic()
     snapshot = picture_pairs.collect(index, plan, bundle)
-    identities, tools = {}, {}
+    # Even excluded pairs display frozen content and playback information.
+    # An unchanged size and mtime alone cannot attest to those labels.
+    identities = {
+        path: item["identity"]
+        for path, item in bundle.get("content", {}).get("files", {}).items()
+        if item.get("native") and item["state"] == "ok"
+    }
+    _unchanged(root, index["rows"], identities)
+    tools = {}
     for pair in snapshot["pairs"]:
-        identities.update(_sample(pair, root, index["rows"], tools))
+        _sample(pair, root, index["rows"], tools)
     snapshot.update(
         schema=1,
         policy=POLICY,

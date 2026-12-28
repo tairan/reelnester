@@ -268,22 +268,29 @@ def _matches(st, row, native):
     return st.st_mtime_ns // 100 == row["mtime"] // 100
 
 
+def _cache_path(folder, key, quality):
+    prefix = "quality-v1-" if quality else ""
+    return folder / (prefix + hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".json")
+
+
+def _probe_identity(st, native):
+    stamp = (st.st_ino, st.st_size, st.st_mtime_ns)
+    return (st.st_dev, *stamp, st.st_ctime_ns) if native else stamp
+
+
 def _measure_one(p, row, root, folder, native, quality):
     relative = Path(p)
     if ".." in relative.parts or relative.is_absolute() or row.get("kind", "file") != "file":
         return {}
     if row.get("change") == "system" or "size" not in row or "mtime" not in row:
         return {}
-    key = (str(root), p, row.get("inode"), row["size"], row["mtime"])
-    if native:
-        key = ("native", *key)
-    prefix = "quality-v1-" if quality else ""
-    path = folder / (prefix + hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".json")
+    mirror_key = (str(root), p, row.get("inode"), row["size"], row["mtime"])
     try:
-        if folder.is_symlink() or path.is_symlink():
+        if folder.is_symlink():
             return {}
-        if not quality:
-            cached = _cached(path, quality)
+        if not native and not quality:
+            # A brief mirror lookup still works with the mount offline.
+            cached = _cached(_cache_path(folder, mirror_key, quality), quality)
             if cached is not None:
                 return cached
         video = root / relative
@@ -294,13 +301,18 @@ def _measure_one(p, row, root, folder, native, quality):
         st = video.stat()
         if not _matches(st, row, native):
             return {}
-        if quality:
+        identity = _probe_identity(st, native)
+        # A local edit can restore size and mtime on the original inode.
+        key = ("native", str(root), p, *identity) if native else mirror_key
+        path = _cache_path(folder, key, quality)
+        if path.is_symlink():
+            return {}
+        if native or quality:
             cached = _cached(path, quality)
             if cached is not None:
                 return cached
         data = read_quality(video) if quality else read_info(video)
-        after = video.stat()
-        if (st.st_ino, st.st_size, st.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+        if identity != _probe_identity(video.stat(), native):
             return {}
         if data:
             record = dict(value=data, fingerprint=digest((path.name, data))) if quality else data
