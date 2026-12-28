@@ -43,9 +43,10 @@ class _Evidence:
         }
         self.files = {}
         self.defects = {(i["path"], i["code"]) for i in report["findings"]}
-        self.decode_due = {
-            i["path"] for i in report.get("trend", {}).get("unverified", []) if i.get("decode_required")
-        }
+        history = report.get("trend", {}).get("unverified", [])
+        damage = [i for i in report["findings"] + history if i["code"] in _DAMAGE]
+        self.uncleared = {i["path"] for i in damage}
+        self.decode_due = {i["path"] for i in damage if i.get("decode_required")}
         self.by_identity = {}
         self.by_hash = defaultdict(list)
         self.parents = set()
@@ -61,10 +62,15 @@ class _Evidence:
         """Follow damage on the physical file before considering a replacement at its old path."""
         path = issue["path"]
         first = self.files.get(path)
-        if first and issue["code"] in _DAMAGE:
-            found = other.by_identity.get(_stamp(first))
+        found = first and other.by_identity.get(_stamp(first))
+        if found and issue["code"] == "identity_conflict":
+            return min(
+                found["paths"],
+                key=lambda p: ((p, "identity_conflict") not in other.defects, p not in other.items, p),
+            )
+        if found and issue["code"] in _DAMAGE:
             checked = other.report["checks"]
-            aliases = [p for p in (found or {}).get("paths", ()) if p in checked]
+            aliases = [p for p in found["paths"] if p in checked]
             if aliases:
                 return min(
                     aliases,
@@ -75,9 +81,11 @@ class _Evidence:
                         p,
                     ),
                 )
+            # A quarantined original is still here. A new copy at its old name
+            # cannot supply evidence about the condition of that original.
+            return found["paths"][0]
         target = path
         if first and path not in other.files:
-            found = other.by_identity.get(_stamp(first))
             if not found or len(found["paths"]) != 1 or len(first["paths"]) != 1:
                 return
             target = found["paths"][0]
@@ -96,7 +104,7 @@ class _Evidence:
         return code, self.counterpart(issue, other) if other else p
 
     def healthy(self, file, require_decode):
-        if not self.decode_due.isdisjoint(file["paths"]):
+        if not self.uncleared.isdisjoint(file["paths"]):
             return False
         checks = [self.report["checks"][p] for p in file["paths"] if p in self.report["checks"]]
         if not checks or not all(usable(check) for check in checks):
@@ -164,7 +172,7 @@ class _Evidence:
                 "deep"
             ) != "decoded":
                 return False
-            reference = old.get("reference_seconds")
+            reference = issue.get("reference_seconds") or old.get("reference_seconds")
             if not reference:
                 return check.get("deep") == "decoded"
             return bool(
@@ -218,20 +226,26 @@ def compare(previous, current):
     held = [i for i in previous["trend"]["unverified"] if i.get("recheck")]
     for prior in previous["findings"] + held:
         key = before.key(prior, after)
-        pending[key].append(prior)
         if prior["code"] in _DAMAGE:
-            # An unchanged quick header cannot close an earlier decode failure,
-            # including one recorded on another hard link to this episode.
+            # Resolve physical defects before using the file to close a gap or
+            # duplicate. Carry the strongest evidence through weaker checks.
             peer = key[1]
             old = previous["checks"].get(prior["path"], {})
-            if (prior.get("decode_required") or old.get("deep") == "failed") and current["checks"].get(
-                peer, {}
-            ).get("deep") != "decoded":
-                after.decode_due.add(peer)
+            prior = dict(prior)
+            if old.get("deep") == "failed":
+                prior["decode_required"] = True
+            if prior["code"] == "suspected_truncation" and old.get("reference_seconds"):
+                prior.setdefault("reference_seconds", old["reference_seconds"])
+            if peer and not before.positive(prior, after):
+                after.uncleared.add(peer)
+        pending[key].append(prior)
     for issue in current["findings"]:
         key = after.key(issue)
         if pending[key]:
-            pending[key].popleft()
+            prior = pending[key].popleft()
+            for field in ("decode_required", "reference_seconds"):
+                if field in prior:
+                    issue[field] = prior[field]
             state, reason = "persistent", "同一对象在两次检查中均有此问题"
         elif after.positive(issue, before):
             state, reason = "new", "上次对同一对象的检查正常，本次出现异常"
@@ -240,20 +254,18 @@ def compare(previous, current):
         trend[state].append(dict(issue, reason=reason))
     for remaining in pending.values():
         for prior in remaining:
-            code, path = prior["code"], prior["path"]
+            code = prior["code"]
             peer = before.counterpart(prior, after)
             prior = {k: v for k, v in prior.items() if k != "recheck"}
             if before.positive(prior, after):
                 state, reason = "fixed", after.confirmation(prior, peer)
             else:
                 state, reason = "unverified", "对象未找到、核验方式改变或缺少恢复证据"
-                if code in _DAMAGE and peer in current["checks"]:
-                    old = previous["checks"].get(path, {})
+                if code in _DAMAGE and peer in after.files:
                     prior.update(
                         path=peer,
                         recheck=True,
                         observed=prior.get("observed", previous["scanned_at"]),
-                        decode_required=prior.get("decode_required") or old.get("deep") == "failed",
                     )
                     reason = f"{prior['observed'][:10]} 曾发现异常，仍需复验原件"
                 if code == "missing_episode" and _episode(prior) in after.episodes:

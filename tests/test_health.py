@@ -40,6 +40,7 @@ class HealthTests(unittest.TestCase):
         self.enterContext(patch("reelnester.providers.Store._credential", side_effect=AssertionError))
         self.bad = set()
         self.sizes = {}
+        self.seconds = {}
         self.enterContext(patch("reelnester.audit_media._read", side_effect=self.observe))
 
     def observe(self, path):
@@ -47,7 +48,7 @@ class HealthTests(unittest.TestCase):
         if rel in self.bad:
             return {}, ("unreadable", "cannot read")
         width, height = self.sizes.get(rel, (854, 480))
-        return dict(width=width, height=height, seconds=60), None
+        return dict(width=width, height=height, seconds=self.seconds.get(rel, 60)), None
 
     def add(self, p, value=b"content", *, link=None):
         path = self.root / p
@@ -94,6 +95,77 @@ class HealthTests(unittest.TestCase):
         self.assertNotIn("duplicate", codes(report, "fixed"))
         self.assertIn("unreadable", codes(report, "new"))
         self.assertIsNone(report["trend"]["released_bytes"])
+
+    def test_replacement_cannot_repair_an_unchecked_quarantined_original(self):
+        path = self.add(FILM)
+        with patch("reelnester.audit_media._decode", return_value=("decode_error", "bad")):
+            self.scan(deep=[FILM])
+        moved = "_Review/Duplicates/old.mkv"
+        (self.root / moved).parent.mkdir(parents=True)
+        path.rename(self.root / moved)
+        self.add(FILM, b"independent")
+        with patch("reelnester.audit_media._decode", return_value=None):
+            for _ in range(2):
+                report = self.scan(deep=[FILM])
+                self.assertNotIn("decode_error", codes(report, "fixed"))
+                self.assertEqual([i["path"] for i in report["trend"]["unverified"]], [moved])
+                self.assertEqual([i["path"] for i in report["upgrades"]], [FILM])
+
+    def test_retained_hard_link_conflict_survives_replacement_of_the_first_path(self):
+        first = self.add(EP)
+        self.add(SECOND, link=EP)
+        self.add(EP.replace("E01", "E03"), link=EP)
+        self.scan()
+        first.unlink()
+        self.add(EP, b"replacement")
+        report = self.scan()
+        self.assertIn("identity_conflict", codes(report, "persistent"))
+        self.assertNotIn("identity_conflict", codes(report, "fixed"))
+
+    def test_lost_runtime_cannot_prove_a_still_truncated_episode_or_duplicate_is_healthy(self):
+        self.add(EP, b"first")
+        self.scan(hash_duplicates=True)
+        self.add(SECOND)
+        copy = self.add("_Review/Duplicates/copy.mkv")
+        self.seconds[SECOND] = 12
+        self.scan(hash_duplicates=True)
+        copy.unlink()
+        table = self.state / "cache" / cache_name(("season", 701, 1))
+        data = read(table)
+        data["value"][1]["runtime"] = 0
+        write(table, data)
+        lost = self.scan(hash_duplicates=True)
+        self.assertCountEqual(
+            codes(lost, "unverified"), ["missing_episode", "duplicate", "suspected_truncation"]
+        )
+        with patch("reelnester.audit_media._decode", return_value=None):
+            decoded = self.scan(deep=[SECOND])
+        self.assertCountEqual(codes(decoded, "unverified"), ["missing_episode", "suspected_truncation"])
+        self.add(SECOND[:-4] + ".mp4", b"intact")
+        separate = self.scan()
+        self.assertEqual(codes(separate, "fixed"), ["missing_episode"])
+        self.assertEqual(codes(separate, "unverified"), ["suspected_truncation"])
+        fixtures._seed(self.state / "cache")
+        self.seconds.clear()
+        self.assertEqual(codes(self.scan(), "fixed"), ["suspected_truncation"])
+
+    def test_persistent_header_alert_must_retain_a_previous_failed_decode(self):
+        self.add(EP)
+        self.scan()
+        self.add(SECOND)
+        self.seconds[SECOND] = 12
+        with patch("reelnester.audit_media._decode", return_value=("suspected_truncation", "bad")):
+            self.scan(deep=[SECOND])
+        for _ in range(2):
+            self.assertIn("suspected_truncation", codes(self.scan(), "persistent"))
+        self.seconds.clear()
+        self.add(SECOND, b"replacement")
+        report = self.scan()
+        self.assertCountEqual(codes(report, "unverified"), ["suspected_truncation", "missing_episode"])
+        self.assertNotIn(SECOND, [p["path"] for p in report["upgrades"]])
+        with patch("reelnester.audit_media._decode", return_value=None):
+            decoded = self.scan(deep=[SECOND])
+        self.assertCountEqual(codes(decoded, "fixed"), ["suspected_truncation", "missing_episode"])
 
     def test_all_regular_files_count_once_but_only_eligible_archive_videos_count_as_features(self):
         for p in [
