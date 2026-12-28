@@ -15,6 +15,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from .signals import VIDEO
 from .tree import digest, norm, require, simulate
 
 
@@ -48,7 +49,7 @@ class Source:
         object.__setattr__(self, "journal", str(self.journal) if self.journal else "")
 
 
-def _metadata(data):
+def _metadata(data, *, audit=False):
     """Read fields on the NFO's root, never actors or other nested IDs."""
     from xml.etree import ElementTree
 
@@ -59,6 +60,15 @@ def _metadata(data):
     if node.tag not in ("movie", "tvshow", "season", "episodedetails"):
         return {"error": "unsupported_nfo"}
     result = {"type": node.tag}
+    if audit and node.tag == "season":
+        # Retain every direct season claim only for audit. Persisted scans and
+        # historical verification must retain the original metadata shape.
+        for key in ("title", "originaltitle", "showtitle", "season", "seasonnumber"):
+            fields = {(n.text or "").strip()[:512] for n in node.findall(key)}
+            if key not in ("season", "seasonnumber"):
+                fields.discard("")
+            if fields:
+                result.setdefault("claims", {})[key] = sorted(fields)
     for key in ("title", "originaltitle", "showtitle", "year", "season", "episode", "runtime"):
         if node.tag == "episodedetails" and key in ("season", "episode"):
             values = {(text or "").strip() for text in (child.text for child in node.findall(key))}
@@ -137,7 +147,7 @@ def _read_journal(journal):
     }
 
 
-def _native(root, journal=None):
+def _native(root, journal=None, *, archive_roots=()):
     import os
     import stat
 
@@ -150,8 +160,24 @@ def _native(root, journal=None):
     def visit(folder):
         with os.scandir(folder) as children:
             for f in children:
-                info = f.stat(follow_symlinks=False)
                 path = os.path.relpath(f.path, root)
+                if archive_roots:
+                    if folder == root and f.name not in archive_roots:
+                        continue
+                    if system(f.name):
+                        continue
+                    if f.name.startswith("."):
+                        # Retain only coverage flags, never hidden names or contents.
+                        containing = rows[os.path.dirname(path)]
+                        containing["hidden"] = True
+                        if (
+                            f.is_dir(follow_symlinks=False)
+                            or f.is_symlink()
+                            or f.name.lower().endswith(tuple(VIDEO))
+                        ):
+                            containing["hidden_media"] = True
+                        continue
+                info = f.stat(follow_symlinks=False)
                 if info.st_dev != base.st_dev:
                     raise ValueError("nested mount " + path)
                 kind = (
@@ -178,8 +204,17 @@ def _native(root, journal=None):
                     if info.st_size > 1048576:
                         row["nfo"] = {"error": "too_large"}
                     else:
-                        with open(f.path, "rb") as nfo:
-                            row["nfo"] = _metadata(nfo.read(1048576))
+                        try:
+                            with open(f.path, "rb") as nfo:
+                                data = nfo.read(1048576)
+                                if archive_roots and f.name.casefold() == "season.nfo":
+                                    row["nfo"] = _metadata(data, audit=True)
+                                else:
+                                    row["nfo"] = _metadata(data)
+                        except PermissionError:
+                            if not archive_roots:
+                                raise
+                            row["nfo"] = {"error": "unreadable"}
 
     visit(root)
     if not rows and journal:
@@ -193,7 +228,7 @@ def _native(root, journal=None):
     }
 
 
-def _remote(source):
+def _remote(source, *, archive_roots=()):
     # Shell arguments are fixed. Roots and journal names travel as quoted
     # Python string literals over stdin, never inside an SSH shell command.
     code = "\n".join(
@@ -202,9 +237,11 @@ def _remote(source):
             "import json",
             inspect.getsource(_metadata),
             inspect.getsource(_read_journal),
+            inspect.getsource(system),
+            f"VIDEO = {sorted(VIDEO)!r}",
             inspect.getsource(_native),
             f"journal = Path({source.journal!r}).expanduser() if {bool(source.journal)!r} else None",
-            f"print(json.dumps(_native(Path({source.root!r}), journal)))",
+            f"print(json.dumps(_native(Path({source.root!r}), journal, archive_roots={archive_roots!r})))",
         ]
     )
     result = subprocess.run(
@@ -232,12 +269,12 @@ def _remote(source):
     return json.loads(result.stdout)
 
 
-def _scan(source):
+def _scan(source, *, archive_roots=()):
     if source.host:
-        data = _remote(source)
+        data = _remote(source, archive_roots=archive_roots)
     else:
         journal = Path(source.journal).expanduser().resolve() if source.journal else None
-        data = _native(Path(source.root), journal)
+        data = _native(Path(source.root), journal, archive_roots=archive_roots)
     require(data["root"] == source.root, "wrong source root")
     if source.journal:
         m = data["manifest"]
