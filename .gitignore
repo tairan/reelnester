@@ -58,6 +58,7 @@ credentials.*
 /aliases.json
 /corrections.json
 /overrides.json
+/local.json
 
 # Private state, media, caches and execution journals
 /work/
@@ -86,6 +87,7 @@ changes.json
 rejected.json
 review.json
 review.html
+batch.html
 verification.json
 selections.json
 execution.json

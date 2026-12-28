@@ -54,6 +54,10 @@ run = "python -m reelnester arrivals"
 description = "Preview server notifications or explicitly request a scan after verified arrivals"
 run = "python -m reelnester refresh"
 
+[tasks.batch-review]
+description = "Build an offline group comparison or replan exported decisions"
+run = "python -m reelnester batch-review"
+
 [tasks.scan]
 description = "Save a recursive inventory without moving media"
 run = "python -m reelnester scan"

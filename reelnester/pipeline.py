@@ -86,6 +86,13 @@ def references(settings, rows, inherited=None):
     return aliases, corrections
 
 
+def probe_policy(settings):
+    """Bind the effective header policy and optional mirror without publishing its path."""
+    enabled = settings.probe or settings.best_version
+    if enabled or settings.check_subtitles or settings.compare_content:
+        return dict(headers=enabled, mirror=digest(str(settings.probe_root or "")))
+
+
 def collect(index, settings: Settings, online=False, *, prior=None, inherited=None):
     """Read the local inputs once and materialize the complete decision inputs."""
     rows = index["rows"]
@@ -128,6 +135,8 @@ def collect(index, settings: Settings, online=False, *, prior=None, inherited=No
         orders,
         naming=settings.naming,
     )
+    if policy := probe_policy(settings):
+        bundle["probe_policy"] = policy
     if settings.best_version:
         bundle["quality"] = _measure_versions(index, bundle, catalog, settings, root)
     if settings.compare_content or settings.check_subtitles:
@@ -146,13 +155,33 @@ def collect(index, settings: Settings, online=False, *, prior=None, inherited=No
     return bundle, dict(store.stats)
 
 
-def calculate(index, bundle):
+def calculate(index, bundle, *, postponed=None):
     """Compile a report from frozen data, including all unresolved items."""
     require(
         bundle.get("identity_policy", IDENTITY_POLICY) == IDENTITY_POLICY,
         "unknown identity policy, use the original version or regenerate preview",
     )
     require(index["scan_id"] == bundle["scan_id"], "evidence for a different snapshot")
+    choices = postponed
+    batch = bundle.get("batch_review")
+    if "batch_review" in bundle:
+        from . import batch_decisions, batch_groups
+
+        # Recreate the original suggestions before allowing even one group override.
+        base = dict(bundle)
+        del base["batch_review"]
+        original = calculate(index, base)
+        require(
+            not postponed
+            and isinstance(batch, dict)
+            and batch.keys() == {"base_plan_id", "base_evidence_id", "actions"}
+            and batch["base_plan_id"] == original.plan["plan_id"]
+            and batch["base_evidence_id"] == original.plan["evidence_id"]
+            and batch["actions"],
+            "batch review does not match the original preview",
+        )
+        groups = batch_groups.build(index, base, original.plan, original.review)
+        choices = batch_decisions.expand(groups, batch["actions"])
     signals = extract(index["rows"], bundle["streams"], orders=bundle["facts"].get("orders", ()))
     decisions = resolve(signals, bundle["facts"])
     catalog = Catalog.from_records(bundle["catalog"])
@@ -172,6 +201,8 @@ def calculate(index, bundle):
         corrections=bundle["facts"]["corrections"],
         works=bundle["facts"]["works"],
         orders=bundle["facts"].get("orders", ()),
+        choices=choices,
+        batch_review=batch,
     )
     reasons = {p: {str(k): v for k, v in d.rejected.items()} for p, d in decisions.items() if d.rejected}
     return Result(index, plan, review, reasons)
@@ -223,7 +254,7 @@ def _replay(index, bundle, settings):
     if "identity_policy" not in bundle:
         # Older inputs still have to reproduce every decision and export exactly.
         del replay["identity_policy"]
-    for key in ("content", "quality", "review_hints", "subtitles"):
+    for key in ("content", "quality", "review_hints", "subtitles", "batch_review", "probe_policy"):
         if key in bundle:
             replay[key] = bundle[key]
     require(
@@ -320,7 +351,14 @@ def _projected(result, bundle, settings):
                 for c in q["alignments"]
             ],
         )
-    return calculate(after, projected), projected["queries"]
+    # A projection must preserve the same in-place holds. Confirmations never
+    # authorize a second action on a file after it has been moved.
+    postponed = {
+        src: e["review_action"]
+        for src, e in entries.items()
+        if e.get("review_action", {}).get("action") == "hold"
+    }
+    return calculate(after, projected, postponed=postponed), projected["queries"]
 
 
 def verify(db, settings: Settings, *, live=False):

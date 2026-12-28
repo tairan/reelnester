@@ -186,6 +186,8 @@ mise exec -- python -m reelnester all --config ./library.toml --compare-content
 
 ## 人工复核
 
+要按作品比较版本、整组暂缓或撤销本次决定，请用[批量复核](batch-review.md)。要修正作品身份或集号，请按下文维护校正记录。
+
 必要时在私有配置中增加 `aliases = "./aliases.json"` 或 `corrections = "./corrections.json"`。两份文件均为 UTF-8 JSON 对象。别名键应使用实际提取出的候选名称，值提供经核实的作品名、可选年份及出处。以下均为合成数据。
 
 ```json

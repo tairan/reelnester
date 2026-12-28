@@ -84,8 +84,14 @@ def _prepare(db, settings):
     )
     plan = repository.load_plan(db, report["plan_id"])
     index = inventory.load(db, plan["scan_id"])
-    inventory.verified_archive(index, settings.archive)
     _, bundle = repository.evidence(db, index["scan_id"], plan["evidence_id"])
+    check_inputs(db, settings, index, plan, bundle)
+    return manifest(index, plan, report["live"]["device"])
+
+
+def check_inputs(db, settings, index, plan, bundle, *, reviewing=False):
+    """Review and execution must agree on what the preview was built from."""
+    inventory.verified_archive(index, settings.archive)
     require(
         not settings.baseline_scan or settings.baseline_scan == index["baseline_run"],
         "configured baseline differs from preview",
@@ -95,6 +101,17 @@ def _prepare(db, settings):
     orders = pipeline.release_orders(settings)
     require(orders == bundle["facts"].get("orders", []), "release orders changed, regenerate preview")
     signals = extract(index["rows"], bundle["streams"], orders=orders)
+    if reviewing or "batch_review" in bundle:
+        # Interactive decisions use one persistent configuration across review and preflight.
+        if not settings.archive:
+            require(settings.baseline_scan == index["baseline_run"], "review baseline changed")
+        require(
+            settings.compare_content == ("content" in bundle)
+            and settings.web == bundle["web"]
+            and pipeline.probe_policy(settings) == bundle.get("probe_policy")
+            and (not bundle["streams"] or "probe_policy" in bundle),
+            "review evidence policy changed",
+        )
     require(
         aliases == bundle["aliases"]
         and active_corrections(signals, corrections, index["rows"]) == bundle["facts"]["corrections"]
@@ -110,7 +127,6 @@ def _prepare(db, settings):
         settings.check_subtitles == ("subtitles" in bundle),
         "subtitle policy changed, regenerate preview",
     )
-    return manifest(index, plan, report["live"]["device"])
 
 
 def _confirm_tree(before, after, plan, result):

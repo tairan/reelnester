@@ -96,6 +96,10 @@ def parser():
             cmd.add_argument("--fingerprint", required=True, help="full fingerprint from preflight")
         if name in {"status", "resume", "rollback"}:
             cmd.add_argument("--run-id", required=name != "status", help="journal run ID")
+    batch = commands.add_parser("batch-review", help="compare groups or replan explicit review choices")
+    batch.add_argument("--config", required=True, type=Path)
+    batch.add_argument("--decisions", type=Path, help="update the preview with exported group decisions")
+    batch.add_argument("--allow-ssh", action="store_true", help="allow a read-only remote inventory")
     idx = commands.add_parser("index", help="reconcile a local filesystem index without media changes")
     idx.add_argument("--config", type=Path, required=True)
     idx.add_argument("--rebuild", action="store_true", help="recompute every record and NFO")
@@ -148,6 +152,10 @@ def main(argv=None):
     try:
         if command == "demo":
             result = run("all", prepare(args["state"]))
+        elif command == "batch-review":
+            from . import batch_review
+
+            result = batch_review.command(configure(args.pop("config")), **args)
         elif command == "index":
             from . import index
 
@@ -191,6 +199,6 @@ def main(argv=None):
         print(f"reelnester: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    if not result.get("verification", result).get("ok", True):
+    if not result.get("ok", True) or not result.get("verification", {}).get("ok", True):
         return 1
     return 0
