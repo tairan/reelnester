@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import stat
+import sys
 from pathlib import Path
 
 
@@ -107,12 +108,8 @@ if __name__ == "__main__":
     app.add_argument("--root", type=Path, help="local directory to observe for storage requests only")
     args = app.parse_args()
     try:
-        print(
-            json.dumps(
-                respond(json.loads(args.request.read_text(encoding="utf-8")), args.root),
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
+        reply = respond(json.loads(args.request.read_text(encoding="utf-8")), args.root)
+        text = json.dumps(reply, ensure_ascii=False, indent=2)
+        sys.stdout.buffer.write((text + "\n").encode("utf-8"))
     except (KeyError, TypeError, ValueError, OSError, RecursionError) as error:
         app.error(str(error))

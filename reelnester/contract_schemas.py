@@ -123,7 +123,7 @@ def _request(role):
             item_id=_ID,
             kind={"enum": ["tv", "movie"]},
             titles=_array(_TEXT),
-            year=_TEXT,
+            year=dict(_TEXT, pattern="^([0-9]{4})?$"),
             season=_nullable(_COUNT),
             episode=_nullable(_COUNT),
         )

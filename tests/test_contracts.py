@@ -3,6 +3,8 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from copy import deepcopy
@@ -68,6 +70,63 @@ class PublicInterfaceTests(unittest.TestCase):
                 self.assertEqual(shape["properties"]["format"], {"const": "reelnester." + kind})
                 self.assertFalse(shape["additionalProperties"])
                 self.assertEqual(set(shape["required"]), set(shape["properties"]))
+
+    def test_wire_json_uses_utf8_even_if_stdout_uses_another_encoding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp).resolve()
+            pipeline.run("all", demo.prepare(state))
+            expected = interfaces.report(state)
+            self.assertFalse(json.dumps(expected, ensure_ascii=False).isascii())
+            for encoding in ("ascii", "gb18030", "utf-16"):
+                env = dict(os.environ, PYTHONIOENCODING=encoding)
+
+                def invoke(*args, module="reelnester", code=0):
+                    proc = subprocess.run(
+                        [sys.executable, "-B", "-m", module, *args],
+                        env=env,
+                        capture_output=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(proc.returncode, code, proc.stderr[-400:])
+                    return json.loads(proc.stdout.decode("utf-8"))
+
+                with self.subTest(encoding=encoding):
+                    self.assertEqual(invoke("report", "--state", state), expected)
+                    if encoding == "utf-16":
+                        self.assertEqual(invoke("contract")["version"], 1)
+                        self.assertIn("inventory", invoke("snapshot", "--input", state / "index.json"))
+                        args = (
+                            "plugin",
+                            "metadata",
+                            "--state",
+                            state,
+                            "--source",
+                            "_Incoming/Night.Ferry.S01E01.mkv",
+                        )
+                        request = state / "request.json"
+                        request.write_text(json.dumps(invoke(*args)), encoding="utf-8")
+                        response = invoke(request, module="reelnester.example_plugin")
+                        self.assertEqual(response["role"], "metadata")
+                        failed = invoke(*args, "--response", request, code=1)
+                        self.assertFalse(failed["ok"])
+
+    def test_metadata_request_never_copies_unparsed_nfo_years(self):
+        video = "_Incoming/Night.Ferry.S01E01.mkv"
+        other = "_Incoming/Box/Leaf/Blue.Observatory.2020.mp4"
+        for year in (video, other, "２０２０", "2019-01-02", "2019"):
+            with self.subTest(year=year), tempfile.TemporaryDirectory() as tmp:
+                state = Path(tmp).resolve()
+                settings = demo.prepare(state)
+                (Path(settings.root) / video).with_suffix(".nfo").write_text(
+                    f"<tvshow><title>Night Ferry</title><year>{year}</year></tvshow>",
+                    encoding="utf-8",
+                )
+                self.assertTrue(pipeline.run("all", settings)["verification"]["ok"])
+                message = plugins.exchange(
+                    "metadata", state=state, snapshot=None, source=[video], work=[], response=[]
+                )
+                self.assertNotIn("_Incoming", json.dumps(message))
+                self.assertEqual(message["items"][0]["year"], "2019" if year == "2019" else "")
 
     def test_disc_blocker_is_attached_to_the_anchor(self):
         with tempfile.TemporaryDirectory() as tmp:

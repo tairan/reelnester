@@ -4,7 +4,8 @@ import re
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
 
-from . import contract_io, inventory, projection, repository
+from . import content, contract_io, inventory, policy_rules, projection, quality, repository, subtitles
+from .signals import VIDEO
 from .tree import digest, parent, path_key, require
 
 _FORMAT = "reelnester.snapshot"
@@ -181,6 +182,64 @@ def migrate(value: dict) -> dict:
     return result
 
 
+def _versions(plan, bundle):
+    """Check the formats we describe without recalculating historical decisions."""
+    for key, version in (
+        ("quality", quality.POLICY),
+        ("content", content.POLICY),
+        ("subtitles", subtitles._POLICY),
+    ):
+        if key in bundle:
+            item = bundle[key]
+            require(isinstance(item, dict) and item.get("policy") == version, f"unknown {key} policy")
+    if "content" in plan:
+        require(plan["content"].get("policy") == content.POLICY, "unknown content policy")
+    if "subtitles" in plan:
+        repository.check_schema(plan["subtitles"], "subtitles")
+    for key in ("policy", "feedback"):
+        if key in plan or key in bundle:
+            require(
+                isinstance(plan.get(key), dict) and digest(plan[key]) == digest(bundle.get(key)),
+                f"{key} differs from evidence",
+            )
+    if "policy" in plan:
+        policy_rules.validate(plan["policy"].get("rules"))
+    if "feedback" in plan:
+        from .feedback_rules import VERSION
+
+        require(plan["feedback"]["rule"]["version"] == VERSION, "unknown feedback version")
+
+
+def _decisions(entries):
+    for path, entry in entries.items():
+        if (media := entry.get("media")) is not None:
+            require(
+                isinstance(media, dict)
+                and media.get("kind") in ("movie", "tv")
+                and type(media.get("id")) is int
+                and media["id"] > 0
+                and all(media.get(k) is None or _integer(media[k]) for k in ("season", "episode")),
+                "invalid decision identity",
+            )
+        if "policy_hold" in entry:
+            key = entry["policy_hold"]
+            require(isinstance(key, str) and re.fullmatch("movie/[1-9][0-9]*", key), "invalid held work")
+        # Shared posters have no unique owner. Disc anchors are checked by projection.
+        if (owner := entry.get("related")) is not None:
+            require(
+                isinstance(owner, str)
+                and owner != path
+                and owner in entries
+                and entries[owner]["kind"] == "file"
+                and PurePosixPath(owner).suffix.lower() in VIDEO,
+                "invalid companion owner",
+            )
+        if "winner" in entry:
+            require(entry["status"] == "duplicate", "unexpected primary video")
+        reason = entry.get("disc", {}).get("reason")
+        require(reason is None or isinstance(reason, str), "invalid disc reason")
+
+
 def published(state: Path) -> tuple[dict, dict, dict]:
     """Inspect the frozen data only. Legacy evidence need not replay under current algorithms."""
     require(not state.is_symlink(), "linked snapshot state")
@@ -205,5 +264,7 @@ def published(state: Path) -> tuple[dict, dict, dict]:
             digest(bundle) == eid == plan["evidence_id"] and bundle == stored,
             "published evidence differs from catalog",
         )
+    _versions(plan, bundle)
     projection.validate(index, plan)
+    _decisions(plan["entries"])
     return index, plan, bundle

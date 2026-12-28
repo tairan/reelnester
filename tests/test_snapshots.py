@@ -228,6 +228,47 @@ class PublishedTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 snapshots.published(self.state)
 
+    def test_unknown_nested_versions_even_with_matching_ids_and_catalog(self):
+        plan, bundle = self.plan, self.bundle
+        for key, obj in (
+            ("quality", {"policy": "next"}),
+            ("content", {"policy": "next"}),
+            ("subtitles", {"policy": "next"}),
+            ("feedback", {"rule": {"version": "next"}}),
+            ("policy", {"rules": {"schema": 999}}),
+        ):
+            with self.subTest(key=key):
+                self.plan, self.bundle = deepcopy(plan), deepcopy(bundle)
+                self.bundle[key] = obj
+                if key in {"policy", "feedback"}:
+                    self.plan[key] = obj
+                self.republish()
+                with self.assertRaises(ValueError):
+                    snapshots.published(self.state)
+
+    def test_invalid_decision_fields_even_with_matching_catalog(self):
+        original = self.plan
+        sub = "_Incoming/Night.Ferry.S01E01.en.srt"
+        video = original["entries"][sub]["related"]
+        media = original["entries"][video]["media"]
+        for path, invalid in (
+            (sub, dict(related="_Incoming/Absent.mkv")),
+            (sub, dict(related="_Incoming")),
+            (sub, dict(related=sub)),
+            (video, dict(media=dict(media, kind="unknown"))),
+            (video, dict(media=dict(media, id=True))),
+            (video, dict(media=dict(media, season=-1))),
+            (video, dict(media=dict(media, episode="unknown"))),
+            (video, dict(winner="_Incoming/Absent.mkv")),
+            (video, dict(policy_hold="unknown/901")),
+        ):
+            with self.subTest(path=path, invalid=invalid):
+                self.plan = deepcopy(original)
+                self.plan["entries"][path].update(invalid)
+                self.republish()
+                with self.assertRaises(ValueError):
+                    snapshots.published(self.state)
+
     def test_linked_state_rejected(self):
         alias = self.state / "alias"
         alias.symlink_to(self.state)

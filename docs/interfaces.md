@@ -38,7 +38,7 @@ python3 -m reelnester plugin metadata --state "$OUT/demo" --source "$VIDEO" \
 
 `--source` 可重复。请求含对象编号 `item_id`、类型、片名线索、年份和季集，不含源文件路径。回复的 `payload.candidates` 是候选列表。每项给出 `item_id`、`work`（`movie/ID` 或 `tv/ID`）、`title`、四位字符串 `year` 和可回查的 `source`。这里的作品编号沿用 TMDB，插件自行注明真实资料来源。每个对象与作品组合只能出现一次。
 
-示例中的 `tv/901` 返回 `corroborated`。核对限于已知作品编号、可匹配名称和已有年份。冲突返回 `conflict` 和 `differences`，原预览无身份时为 `unverified`。插件没有提名时保留空数组。即使有冲突，本次处理仍可返回 `ok=true`。此接口不会认证单集或自动更正作品。独立核实后按[使用指南](usage.md)维护带文件指纹的人工校正，再生成预览。
+请求的 `year` 只保留四位 ASCII 数字，缺失、冲突或格式异常时发空串。示例中的 `tv/901` 返回 `corroborated`。核对限于已知作品编号、可匹配名称和已有年份。冲突返回 `conflict` 和 `differences`，原预览无身份时为 `unverified`。插件没有提名时保留空数组。即使有冲突，本次处理仍可返回 `ok=true`。此接口不会认证单集或自动更正作品。独立核实后按[使用指南](usage.md)维护带文件指纹的人工校正，再生成预览。
 
 ### 按清单核对存储
 

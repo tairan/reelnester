@@ -252,10 +252,11 @@ def parser():
 def main(argv=None):
     args = vars(parser().parse_args(argv))
     command = args.pop("command")
+    wire = command in {"contract", "snapshot", "report", "plugin"}
     try:
         if command == "demo":
             result = run("all", prepare(args["state"]))
-        elif command in {"contract", "snapshot", "report", "plugin"}:
+        elif wire:
             from . import interfaces
 
             result = interfaces.command(command, **args)
@@ -330,6 +331,12 @@ def main(argv=None):
             options = {k: args.pop(k) for k in ("online", "live", "scan_id", "evidence_id") if k in args}
             settings = configure(args.pop("config"), **args)
             result = run(command, settings, **options)
+        text = json.dumps(result, ensure_ascii=False, indent=2)
+        if wire and hasattr(sys.stdout, "buffer"):
+            # The v1 wire format is UTF-8 even when the terminal uses a different codec.
+            sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+        else:
+            print(text)
     except (
         OSError,
         ValueError,
@@ -340,7 +347,6 @@ def main(argv=None):
     ) as exc:
         print(f"reelnester: {exc}", file=sys.stderr)
         return 2
-    print(json.dumps(result, ensure_ascii=False, indent=2))
     if not result.get("ok", True) or not result.get("verification", {}).get("ok", True):
         return 1
     return 0

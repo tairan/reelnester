@@ -49,7 +49,8 @@ def _scope(role, index, plan, bundle, source, work):
                     item_id=token,
                     kind=sig.kind,
                     titles=list(sig.titles),
-                    year=sig.year,
+                    # NFO years are free text. Never include an unparsed field in a request.
+                    year=sig.year if re.fullmatch("[0-9]{4}", sig.year) else "",
                     season=sig.season,
                     episode=sig.episode,
                 )
