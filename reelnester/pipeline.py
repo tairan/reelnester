@@ -8,6 +8,7 @@ from . import alignment, content, inventory, layout, probe, repository
 from .catalog import Catalog, check_references, existing, fingerprint, work_key
 from .config import Settings
 from .io import read, write, write_text
+from .orders import check_orders
 from .planner import plan_library
 from .projection import project
 from .providers import Store, cache_name
@@ -19,6 +20,8 @@ from .review import prior_targets
 from .signals import extract, in_review
 from .tree import digest, require
 
+IDENTITY_POLICY = "episode-orders-1"
+
 
 @dataclass(frozen=True)
 class Result:
@@ -28,14 +31,23 @@ class Result:
     rejections: dict
 
 
-def _bundle(index, streams, catalog, aliases, corrections, store, web):
-    signals = extract(index["rows"], streams)
-    facts = acquire(signals, store, catalog, aliases=aliases, corrections=corrections, web=web)
+def release_orders(settings):
+    orders = read(settings.orders) if settings.orders else []
+    check_orders(orders)
+    return orders
+
+
+def _bundle(index, streams, catalog, aliases, corrections, store, web, orders=None):
+    signals = extract(index["rows"], streams, orders=orders or ())
+    facts = acquire(
+        signals, store, catalog, aliases=aliases, corrections=corrections, web=web, orders=orders
+    )
     if corrections:
         facts["corrections"] = active_corrections(signals, corrections, index["rows"])
     queries = [dict(key=list(k), cache=cache_name(k), error=e) for k, e in store.queries().items()]
     return dict(
         schema=1,
+        identity_policy=IDENTITY_POLICY,
         scan_id=index["scan_id"],
         catalog=catalog.export(),
         streams=streams,
@@ -48,7 +60,7 @@ def _bundle(index, streams, catalog, aliases, corrections, store, web):
 
 def _measure_versions(index, bundle, catalog, settings, root):
     rows = index["rows"]
-    signals = extract(rows, bundle["streams"])
+    signals = extract(rows, bundle["streams"], orders=bundle["facts"].get("orders", ()))
     decisions = resolve(signals, bundle["facts"])
     competing = [
         group
@@ -82,10 +94,11 @@ def collect(index, settings: Settings, online=False, *, prior=None, inherited=No
                 if row and row["kind"] == "dir" and row["change"] == "unchanged":
                     catalog.add(prior.works[key], folder)
     aliases, corrections = references(settings, rows, inherited)
+    orders = release_orders(settings)
     streams = {}
     if settings.probe or settings.best_version:
         root = settings.probe_root or Path(settings.source.root)
-        candidates = extract(rows, {})
+        candidates = extract(rows, {}, orders=orders)
         incomplete = layout.incomplete_members(rows) if settings.best_version else set()
         streams = probe.measure(
             rows,
@@ -100,14 +113,14 @@ def collect(index, settings: Settings, online=False, *, prior=None, inherited=No
         legacy_dir=settings.legacy_cache,
         sops_file=settings.sops_file,
     )
-    bundle = _bundle(index, streams, catalog, aliases, corrections, store, settings.web)
+    bundle = _bundle(index, streams, catalog, aliases, corrections, store, settings.web, orders)
     if settings.best_version:
         bundle["quality"] = _measure_versions(index, bundle, catalog, settings, root)
     if settings.compare_content:
         source = settings.source
         require(inventory.verify(index, source)["ok"], "source changed before content comparison")
         root = settings.probe_root or Path(source.root)
-        signals = extract(rows, streams)
+        signals = extract(rows, streams, orders=orders)
         bundle["content"] = content.collect(
             index,
             signals,
@@ -121,8 +134,12 @@ def collect(index, settings: Settings, online=False, *, prior=None, inherited=No
 
 def calculate(index, bundle):
     """Compile a report from frozen data, including all unresolved items."""
+    require(
+        bundle.get("identity_policy", IDENTITY_POLICY) == IDENTITY_POLICY,
+        "unknown identity policy, use the original version or regenerate preview",
+    )
     require(index["scan_id"] == bundle["scan_id"], "evidence for a different snapshot")
-    signals = extract(index["rows"], bundle["streams"])
+    signals = extract(index["rows"], bundle["streams"], orders=bundle["facts"].get("orders", ()))
     decisions = resolve(signals, bundle["facts"])
     catalog = Catalog.from_records(bundle["catalog"])
     quality = bundle.get("quality")
@@ -138,6 +155,7 @@ def calculate(index, bundle):
         review_hints=bundle.get("review_hints"),
         corrections=bundle["facts"]["corrections"],
         works=bundle["facts"]["works"],
+        orders=bundle["facts"].get("orders", ()),
     )
     reasons = {p: {str(k): v for k, v in d.rejected.items()} for p, d in decisions.items() if d.rejected}
     return Result(index, plan, review, reasons)
@@ -183,14 +201,21 @@ def _replay(index, bundle, settings):
         bundle["facts"]["corrections"],
         _offline(settings, bundle),
         bundle["web"],
+        bundle["facts"].get("orders"),
     )
+    if "identity_policy" not in bundle:
+        # Older inputs still have to reproduce every decision and export exactly.
+        del replay["identity_policy"]
     if "content" in bundle:
         replay["content"] = bundle["content"]
     if "quality" in bundle:
         replay["quality"] = bundle["quality"]
     if "review_hints" in bundle:
         replay["review_hints"] = bundle["review_hints"]
-    require(digest(replay) == digest(bundle), "offline evidence differs from frozen acquisition")
+    require(
+        digest(replay) == digest(bundle),
+        "offline evidence differs from frozen acquisition, use the original version or run all again",
+    )
     return calculate(index, replay)
 
 
@@ -254,7 +279,14 @@ def _projected(result, bundle, settings):
     streams = {target(p): v for p, v in bundle["streams"].items()}
     reviews = {target(p): v for p, v in bundle["facts"]["corrections"].items()}
     projected = _bundle(
-        after, streams, catalog, bundle["aliases"], reviews, _offline(settings, bundle), bundle["web"]
+        after,
+        streams,
+        catalog,
+        bundle["aliases"],
+        reviews,
+        _offline(settings, bundle),
+        bundle["web"],
+        bundle["facts"].get("orders"),
     )
     hints = prior_targets(result.plan, after["rows"], bundle.get("review_hints", {}))
     if hints:
@@ -291,7 +323,8 @@ def verify(db, settings: Settings, *, live=False):
     require(bundle["streams"] == read(folder / "streams.json"), "probe report differs from evidence")
     repeat = _replay(index, bundle, settings)
     require(
-        repeat.plan == plan and repeat.review == read(folder / "review.json"), "offline replay differs"
+        repeat.plan == plan and repeat.review == read(folder / "review.json"),
+        "offline replay differs, use the original version or run all again",
     )
     require(repeat.rejections == read(folder / "rejected.json"), "rejection history differs")
     require(

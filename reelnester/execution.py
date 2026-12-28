@@ -92,7 +92,9 @@ def _prepare(db, settings):
     )
     _, inherited = pipeline.baseline_inputs(db, index)
     aliases, corrections = pipeline.references(settings, index["rows"], inherited)
-    signals = extract(index["rows"], bundle["streams"])
+    orders = pipeline.release_orders(settings)
+    require(orders == bundle["facts"].get("orders", []), "release orders changed, regenerate preview")
+    signals = extract(index["rows"], bundle["streams"], orders=orders)
     require(
         aliases == bundle["aliases"]
         and active_corrections(signals, corrections, index["rows"]) == bundle["facts"]["corrections"]

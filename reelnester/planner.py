@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from pathlib import PurePosixPath as Path
 
 from . import disc_layout
-from .companions import resolve_companions
+from .companions import release_folder, resolve_companions
 from .discs import discover
 from .layout import component, incomplete_members, videos
 from .projection import validate
@@ -201,11 +201,19 @@ def plan_library(
     review_hints=None,
     corrections=None,
     works=None,
+    orders=(),
 ):
     rows = index["rows"]
     groups = discover(rows)
     discs = {p for group in groups for p in group.members.keys() | group.guarded}
     entries, selections = _assemble(rows, signals, decisions, catalog, quality, discs)
+    # A held release must not lose its folder-bound numbering on the next scan.
+    if orders:
+        folders = {o["folder"] for o in orders}
+        for p, entry in entries.items():
+            if entry["status"] == "review" and release_folder(p) in folders and entry["target"] != p:
+                entry["target"] = p
+                entry["evidence"].append("保留发行目录，原位核对顺序与附件")
     disc_dirs = disc_layout.place(groups, rows, entries, catalog, works or {}, corrections or {})
     new_dirs = {
         d

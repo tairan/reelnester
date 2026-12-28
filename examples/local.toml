@@ -12,5 +12,6 @@ web = false
 # Optional inputs. Use reviewed snapshots from this same source only.
 # baseline_scan = "an-actual-scan-id"
 # aliases = "./aliases.json"
+# orders = "./orders.json"
 # corrections = "./corrections.json"
 # sops_file = "./secrets.enc.yaml"

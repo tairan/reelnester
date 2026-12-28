@@ -21,6 +21,14 @@ _LABELS = set(
 _VARIANT = re.compile(r"(?i)(.+[. _-]S\d{2}E\d{2,3})((?:[. _-].*)?[. _-]H\.264)\.1(-[a-z0-9]+)")
 
 
+def release_folder(path):
+    """Subtitle subfolders share the release scope of the containing season."""
+    source = PurePosixPath(path)
+    if source.parent.name.casefold() in _SUBDIRS:
+        source = source.parent.parent / source.name
+    return context(str(source))[0]
+
+
 def _names(stem, ext):
     """Split only a recognized suffix, retaining the original spelling and case."""
     yield path_key(stem), ""
@@ -83,7 +91,7 @@ def _nfo_matches(meta, media, *, translated=False):
         if titles and episodes and titles.isdisjoint(episodes):
             return translated and not ident and not show
         return bool(ident or show or titles & episodes)
-    if meta.get("imdb") and meta["imdb"] != media.get("imdb"):
+    if any(meta.get(k) and meta[k] != media.get(k) for k in ("imdb", "tvdb")):
         return False
     if meta.get("year") and str(meta["year"]) != str(media.get("year")):
         return False
@@ -91,7 +99,7 @@ def _nfo_matches(meta, media, *, translated=False):
     return bool(titles & names) if titles else bool(ident)
 
 
-def _stream_proof(meta, media):
+def stream_proof(meta, media):
     """Compare the NFO's exact stream attributes to a measured, unique video."""
     if any(type(media.get(k)) is not int or media[k] <= 0 for k in ("id", "episode_id")):
         return
@@ -172,7 +180,7 @@ def _named(path, row, matches, rows, entries):
         if not _nfo_matches(meta, media):
             if path.stem != PurePosixPath(src).stem or not _nfo_matches(meta, media, translated=True):
                 return
-            detail = _stream_proof(meta, media)
+            detail = stream_proof(meta, media)
             if not detail:
                 return
     dest = target.parent / path.parent.name if subs else target.parent
