@@ -119,6 +119,152 @@ class DiscWorkflow(unittest.TestCase):
         execution.run("rollback", self.config, run_id=done["run_id"])
         self.assertEqual(before, self.files())
 
+    def test_pending_or_foreign_trailer_and_paired_downloads_stay_with_disc(self):
+        base = "_Incoming/July (2020)/"
+        for item in BLURAY:
+            self.put(base + item)
+        self.put(base + "movie.nfo", movie("July", 701))
+        trailer = base + "July (2020)-trailer"
+        self.put(trailer + ".mp4")
+        self.put(trailer + ".en.srt")
+        self.put(trailer + ".nfo", movie("July", 701))
+        self.put(base + "poster.jpg")
+        self.put(base + "July (2020).en.srt")
+        for suffix in (
+            "July (2020)-trailer.mp4.partial",
+            "July (2020)-trailer.mp4.aria2",
+            "poster.jpg.aria2",
+            "July (2020).zh.srt.aria2",
+            "fanart.jpg.partial",
+            "July (2020).en.srt.aria2",
+        ):
+            with self.subTest(suffix=suffix):
+                self.put(base + suffix)
+                plan = self.preview()
+                self.assertEqual(plan["stats"]["proposed_moves"], 0)
+                self.assertEqual(len(read(self.state / "review.json")["items"]), 1)
+                (self.root / base / suffix).unlink()
+        before = self.files()
+        plan = self.preview()
+        for src in before:
+            self.assertEqual(plan["entries"][src]["target"], src.replace("_Incoming/", "Movies/"))
+        proof = execution.run("preflight", self.config)
+        applied = execution.run("apply", self.config, fingerprint=proof["fingerprint"])
+        execution.run("rollback", self.config, run_id=applied["run_id"])
+        self.assertEqual(self.files(), before)
+        foreign = base + "Other.2020.trailer"
+        self.put(foreign + ".mp4")
+        self.put(foreign + ".nfo", movie("Other", 702))
+        self.put(foreign + ".en.srt")
+        self.assertEqual(self.preview()["stats"]["proposed_moves"], 0)
+        self.assertEqual(len(read(self.state / "review.json")["items"]), 1)
+
+    def test_conflicting_external_ids_across_a_set(self):
+        base = "_Incoming/July (2020)"
+        for number in (1, 2):
+            for item in DVD:
+                self.put(f"{base}/Disc {number}/{item}")
+        for source, prefix in (("imdbid", "tt"), ("tvdbid", "")):
+            with self.subTest(source=source):
+                for number in (1, 2):
+                    tag = f"<{source}>{prefix}900000{number}</{source}>"
+                    self.put(
+                        f"{base}/Disc {number}/movie.nfo",
+                        movie("July", 701).replace("</movie>", tag + "</movie>"),
+                    )
+                self.assertEqual(self.preview()["stats"]["proposed_moves"], 0)
+                self.assertEqual(len(read(self.state / "review.json")["items"]), 1)
+        self.put(f"{base}/Disc 2/movie.nfo", movie("July", 701))
+        self.assertEqual(self.preview()["stats"]["proposed_moves"], 8)
+
+    def test_iso_in_collector_keeps_its_named_subfolder_caption(self):
+        for ext in (".iso", ".nfo"):
+            self.put("_Incoming/July (2020)" + ext, movie("July", 701))
+        sub = "Subs/July (2020).en.srt"
+        self.put("_Incoming/" + sub)
+        before = self.files()
+        plan = self.preview()
+        self.assertEqual(plan["entries"]["_Incoming/" + sub]["target"], "Movies/July (2020)/" + sub)
+        proof = execution.run("preflight", self.config)
+        applied = execution.run("apply", self.config, fingerprint=proof["fingerprint"])
+        self.assertIn("Movies/July (2020)/" + sub, self.files())
+        execution.run("rollback", self.config, run_id=applied["run_id"])
+        self.assertEqual(self.files(), before)
+
+    def test_shared_subdirectory_keeps_disc_and_allows_a_confirmed_neighbor(self):
+        demo.prepare(self.state)
+        self.put("_Incoming/July (2020).iso")
+        self.put("_Incoming/July (2020).nfo", movie("July", 701))
+        self.put("_Incoming/Subs/July (2020).en.srt")
+        self.put("_Incoming/Blue.Observatory.2020.mp4")
+        self.put("_Incoming/Subs/Blue.Observatory.2020.en.srt")
+        before = self.files()
+        report = pipeline.run("all", self.config)
+        self.assertTrue(report["verification"]["ok"])
+        self.assertEqual(report["unavailable"], 0)
+        plan = read(self.state / "plan.json")
+        self.assertNotIn("disc_dirs", plan)
+        for p in before:
+            self.assertEqual(plan["entries"][p]["target"] == p, "July" in p)
+        self.assertEqual(len(read(self.state / "review.json")["items"]), 1)
+        proof = execution.run("preflight", self.config)
+        done = execution.run("apply", self.config, fingerprint=proof["fingerprint"])
+        self.config = replace(self.config, baseline_scan=done["baseline_scan"])
+        self.assertEqual(self.preview()["stats"]["proposed_moves"], 0)
+        self.assertEqual(len(read(self.state / "review.json")["items"]), 1)
+        execution.run("rollback", self.config, run_id=done["run_id"])
+        self.assertEqual(before, self.files())
+
+    def test_unresolved_subfolder_does_not_release_an_isolated_caption_on_rerun(self):
+        self.put("_Incoming/July (2020).iso")
+        self.put("_Incoming/July (2020).nfo", movie("July", 701))
+        for name in ("Other (2019).en.srt", "zh.srt", "July (2020).en.srt.aria2"):
+            with self.subTest(name=name):
+                src = f"_Incoming/Subs/{name}"
+                self.put(src)
+                self.assertEqual(self.preview()["stats"]["proposed_moves"], 0)
+                (self.root / src).unlink()
+
+    def test_nested_caption_and_control_hold_the_disc_even_without_a_direct_subtitle(self):
+        for root in ("_Incoming", "_Incoming/July (2020)", "_Review/NeedsIdentification"):
+            with self.subTest(root=root):
+                stem = root + "/July (2020)"
+                self.put(stem + ".iso")
+                self.put(stem + ".nfo", movie("July", 701))
+                for suffix in ("", ".aria2"):
+                    path = root + "/Subs/zh/July (2020).zh.srt" + suffix
+                    self.put(path)
+                    self.assertEqual(self.preview()["stats"]["proposed_moves"], 0)
+                    group = read(self.state / "review.json")["items"][stem + ".iso"]["disc"]
+                    self.assertIn(path, group["members"])
+                    (self.root / path).unlink()
+                for suffix in (".iso", ".nfo"):
+                    (self.root / (stem + suffix)).unlink()
+
+    def test_exactly_named_iso_trailer_in_collector_keeps_its_controls_and_captions(self):
+        stem = "_Incoming/July (2020)"
+        self.put(stem + ".iso")
+        self.put(stem + ".nfo", movie("July", 701))
+        prefix = stem + "-trailer"
+        self.put(prefix + ".mp4")
+        self.put(prefix + ".nfo", movie("July", 701))
+        self.put(prefix + ".en.srt")
+        self.put(prefix + ".mp4.partial")
+        self.assertEqual(self.preview()["stats"]["proposed_moves"], 0)
+        self.assertEqual(len(read(self.state / "review.json")["items"]), 1)
+        (self.root / (prefix + ".mp4.partial")).unlink()
+        plan = self.preview()
+        for src in self.files():
+            self.assertEqual(plan["entries"][src]["target"], "Movies/July (2020)/" + Path(src).name)
+
+    def test_shared_caption_does_not_move_away_from_two_unresolved_isos(self):
+        stem = "_Incoming/July (2020)"
+        for ext in (".iso", ".nfo", ".en.iso", ".en.srt"):
+            self.put(stem + ext, movie("July", 701))
+        plan = self.preview()
+        self.assertEqual(plan["stats"]["proposed_moves"], 0)
+        self.assertFalse(plan["create_dirs"])
+
     def test_member_hold_is_frozen_and_changed_instructions_block_apply(self):
         self.family()
         src = "_Incoming/July (2020)/BDMV/STREAM/00001.m2ts"

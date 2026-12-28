@@ -204,7 +204,7 @@ def plan_library(
 ):
     rows = index["rows"]
     groups = discover(rows)
-    discs = {p for group in groups for p in group.members}
+    discs = {p for group in groups for p in group.members.keys() | group.guarded}
     entries, selections = _assemble(rows, signals, decisions, catalog, quality, discs)
     disc_dirs = disc_layout.place(groups, rows, entries, catalog, works or {}, corrections or {})
     new_dirs = {

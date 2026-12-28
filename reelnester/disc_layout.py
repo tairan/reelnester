@@ -41,6 +41,7 @@ def _conflict(disc, rows, catalog, works, corrections):
             or other.get("id") != work["id"]
             or str(other.get("year")) != str(work["year"])
             or work_titles(other).isdisjoint(work_titles(work))
+            or any(other.get(k) and work.get(k) and other[k] != work[k] for k in ("imdb", "tvdb"))
         ):
             return "原盘 NFO 与已核验的作品信息不符"
     return ""

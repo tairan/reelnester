@@ -136,6 +136,40 @@ class DiscPlanning(unittest.TestCase):
                     row["change"] = change
                 self.held(plan(ix))
 
+    def test_candidate_volume_with_a_loose_video_does_not_leave_its_set(self):
+        other = ROOT + "/Disc 2/Aurora.2020.mkv"
+        sub = ROOT + "/Disc 2/Aurora.2020.en.srt"
+        paths = [ROOT + "/Disc 1/" + part for part in FILES[:-1]]
+        for extra in ([], [ROOT + "/Disc 2/" + part for part in FILES[:-1]]):
+            with self.subTest(extra=extra):
+                ix = snapshot(ROOT + "/movie.nfo", *paths, other, sub, *extra)
+                ix["rows"][ROOT + "/movie.nfo"]["nfo"] = NFO.copy()
+                output, review = plan(ix, decisions={other: Decision("verified", WORK)})
+                self.assertEqual(output["stats"]["proposed_moves"], 0)
+                self.assertEqual(len(review["items"]), 1)
+                members = next(iter(review["items"].values()))["disc"]["members"]
+                self.assertIn(other, members)
+                self.assertIn(sub, members)
+                self.assertFalse(output["create_dirs"])
+
+    def test_numbered_sets_require_one_format_in_both_orders(self):
+        bd = FILES[:-1]
+        dvd = ("VIDEO_TS/VIDEO_TS.IFO", "VIDEO_TS/VTS_01_0.IFO", "VIDEO_TS/VTS_01_1.VOB")
+        for first, second in ((bd, bd), (dvd, dvd), (bd, dvd), (dvd, bd)):
+            with self.subTest(first=first, second=second):
+                paths = [
+                    f"{ROOT}/Disc {i}/{part}"
+                    for i, parts in enumerate((first, second), 1)
+                    for part in parts
+                ]
+                ix = snapshot(ROOT + "/movie.nfo", *paths)
+                ix["rows"][ROOT + "/movie.nfo"]["nfo"] = NFO.copy()
+                result, review = plan(ix)
+                self.assertEqual(result["stats"]["proposed_moves"], 7 if first == second else 0)
+                self.assertEqual(len(review["items"]), int(first != second))
+                if first != second:
+                    self.assertFalse(result["create_dirs"])
+
     def test_incomplete_downloads_hold_every_member_even_without_version_ranking(self):
         for member in (
             "BDMV/STREAM/00002.m2ts.part",
