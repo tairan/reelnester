@@ -3,6 +3,8 @@
 from copy import deepcopy
 from pathlib import PurePosixPath
 
+from . import disc_layout
+from .discs import discover
 from .layout import archived_edition, canonical_incumbent, edition
 from .quality import DUPLICATES
 from .signals import AREA, TYPES, VIDEO, eligible, in_review
@@ -134,6 +136,76 @@ def _entry(src, row, entry, displaced):
         require(status == "move" and separator and top in TYPES, "invalid media move")
 
 
+def _disc_dirs(rows, entries, copies):
+    """Reconcile claims with the observed disc, never with a plan-supplied member list alone."""
+    expected = {}
+    anchors = {}
+    destinations = {}
+    claimed = set()
+    for disc in discover(rows):
+        require(claimed.isdisjoint(disc.members), "overlapping disc membership")
+        claimed.update(disc.members)
+        active = {p for p in disc.members if rows[p]["kind"] == "file" and eligible(p, rows[p])}
+        anchor = disc.anchor
+        if not active:
+            require(all(entries[p]["target"] == p for p in disc.members), "protected disc")
+            continue
+        group = entries[anchor].get("disc")
+        require(
+            anchor in active
+            and isinstance(group, dict)
+            and group.get("anchor") == anchor
+            and group.get("root") == disc.root
+            and group.get("members") == disc.members,
+            "unverified disc membership",
+        )
+        anchors.update(dict.fromkeys(active, anchor))
+        if "target_root" not in group:
+            require(
+                "work" not in group
+                and all(entries[p]["target"] == p for p in disc.members)
+                and all(entries[p]["status"] == "review" for p in active),
+                "partial disc review",
+            )
+            continue
+
+        target = group["target_root"]
+        require(
+            disc.work
+            and group.get("work") == disc.work
+            and entries[anchor].get("media") == dict(disc.work, season=None, episode=None)
+            and target == disc_layout.target_root(disc.work)
+            and target not in destinations
+            and (target == disc.root or target not in rows),
+            "invalid disc destination",
+        )
+        destinations[target] = anchor
+        paths = disc_layout.destinations(disc, target)
+        require(
+            active == disc.members.keys()
+            and all(
+                entries[p]["target"] == paths[p]
+                and entries[p]["status"] == ("keep" if target == disc.root else "move")
+                for p in active
+            ),
+            "partial disc move",
+        )
+        if target != disc.root:
+            expected.update((p, paths[p]) for p in disc.dirs)
+
+    for p, entry in entries.items():
+        require(
+            entry.get("disc_anchor") == anchors.get(p) and ("disc" in entry) == (anchors.get(p) == p),
+            "invalid disc anchor",
+        )
+        target = entry["target"]
+        if p != target:
+            owner = destinations.get("/".join(target.split("/", 2)[:2]))
+            require(not owner or anchors.get(p) == owner, "unrelated file in disc destination")
+    require(copies == expected, "incomplete or unrelated disc directories")
+    return set(expected.values())
+
+
 def validate(index, plan):
     """Reject unsafe or incomplete plans before building any projected rows."""
     require(isinstance(index, dict) and isinstance(plan, dict), "invalid snapshot or plan")
@@ -177,12 +249,17 @@ def validate(index, plan):
             required.add(p)
             p = parent(p)
 
+    required.update(_disc_dirs(rows, entries, plan.get("disc_dirs", {})))
+
     # A missing parent that aliases any directory, file, link or other
     # proposed file is not a free location for a new directory.
     for p in dirs:
         _path(p)
         key = path_key(p)
         require(key not in occupied, "directory collision")
+        require(not parent(p) or parent(p) in existing, "missing or unordered parent")
+        require(not reserved_path(p), "protected directory")
+        existing.add(p)
         occupied.add(key)
     require(set(dirs) == required, "missing or redundant directories")
 

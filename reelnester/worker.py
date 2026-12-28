@@ -87,6 +87,55 @@ def _mutable(path, *, new=False, directory=False):
         )
 
 
+def _disc_dirs(rows, dirs, moves, copies):
+    """Only an exact subtree copy can justify creating an otherwise empty directory."""
+    _require(isinstance(copies, dict), "invalid disc directory map")
+    if not copies:
+        return set()
+    created = set(dirs)
+    roots = {}
+    for src, dst in copies.items():
+        _require(
+            src in rows and rows[src][0] == "dir" and isinstance(dst, str) and dst in created,
+            "unknown disc directory",
+        )
+        _mutable(src, directory=True)
+        parts = dst.split("/", 2)
+        _require(len(parts) == 3 and parts[0] == "Movies", "invalid disc destination")
+        target = "/".join(parts[:2])
+        relative = parts[2]
+        prefix = src[: -len(relative)]
+        _require(
+            target in created
+            and src.endswith(relative)
+            and (not prefix or prefix.endswith("/"))
+            and roots.setdefault(target, prefix) == prefix,
+            "inconsistent disc root",
+        )
+        if "/" in relative:
+            _require(copies.get(src.rpartition("/")[0]) == dst.rpartition("/")[0], "missing disc parent")
+
+    confirmed = set()
+    for src, dst in moves.items():
+        parts = dst.split("/", 2)
+        target = "/".join(parts[:2])
+        if target in roots:
+            _require(len(parts) == 3 and src == roots[target] + parts[2], "unrelated disc member")
+            if "/" in parts[2]:
+                _require(src.rpartition("/")[0] in copies, "missing disc directory")
+            if src.lower().endswith(".iso") or {"bdmv", "video_ts"}.intersection(
+                parts[2].casefold().split("/")[:-1]
+            ):
+                confirmed.add(target)
+    _require(confirmed == roots.keys(), "missing disc media")
+    for src, row in rows.items():
+        parent, _, name = src.rpartition("/")
+        if parent in copies:
+            paths = copies if row[0] == "dir" else moves
+            _require(paths.get(src) == copies[parent] + "/" + name, "incomplete disc subtree")
+    return set(copies.values())
+
+
 def _compile(root, manifest):
     """Reserve the entire source tree, including all outgoing files."""
     _require(
@@ -143,6 +192,7 @@ def _compile(root, manifest):
         _mutable(src)
         reserve(dst, False)
         _require(Path(src).suffix.casefold() == Path(dst).suffix.casefold(), "extension changed")
+    needed.update(_disc_dirs(rows, dirs, moves, manifest.get("disc_dirs", {})))
     _require(needed == set(dirs), "unused directory")
     return [("", d) for d in dirs] + sorted(moves.items())
 

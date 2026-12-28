@@ -11,7 +11,7 @@ from .tree import parent
 def _nearby(entries):
     nearby = defaultdict(list)
     for p, entry in entries.items():
-        if entry["status"] == "move" and entry.get("media"):
+        if entry["status"] == "move" and entry.get("media") and not entry.get("disc"):
             nearby[parent(p)].append(entry)
     return nearby
 
@@ -79,7 +79,7 @@ def checklist(rows, entries, signals, hints=None, *, corrections=None):
     corrections = corrections or {}
     items = {}
     for p, e in entries.items():
-        if e["status"] != "review":
+        if e["status"] != "review" or e.get("disc_anchor", p) != p:
             continue
         previous = hints.get(p, [])
         if any(entries.get(dst, {}).get("status") != "keep" for dst in previous):
@@ -94,4 +94,6 @@ def checklist(rows, entries, signals, hints=None, *, corrections=None):
             check=step,
             possible_video_targets=possibilities,
         )
+        if "disc" in e:
+            items[p]["disc"] = e["disc"]
     return items

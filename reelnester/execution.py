@@ -57,7 +57,7 @@ except (OSError, ValueError, sqlite3.Error) as error:
 
 
 def manifest(index, plan, device):
-    return dict(
+    batch = dict(
         schema=1,
         root=index["root"],
         root_inode=index["root_inode"],
@@ -68,6 +68,10 @@ def manifest(index, plan, device):
         dirs=plan["create_dirs"],
         moves={p: e["target"] for p, e in plan["entries"].items() if e["target"] != p},
     )
+    # Existing preflight pins and recovery journals omit empty extensions.
+    if plan.get("disc_dirs"):
+        batch["disc_dirs"] = plan["disc_dirs"]
+    return batch
 
 
 def _prepare(db, settings):
@@ -91,7 +95,7 @@ def _prepare(db, settings):
     signals = extract(index["rows"], bundle["streams"])
     require(
         aliases == bundle["aliases"]
-        and active_corrections(signals, corrections) == bundle["facts"]["corrections"]
+        and active_corrections(signals, corrections, index["rows"]) == bundle["facts"]["corrections"]
         and not any(
             ref.get("hold") and plan["entries"][p]["status"] in {"move", "duplicate"}
             for p, ref in corrections.items()

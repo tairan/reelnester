@@ -42,6 +42,31 @@ def _versions(entries, selections):
     return versions, alternatives
 
 
+_ROLES = {
+    "main": "正片入口",
+    "structure": "播放结构",
+    "extra": "花絮",
+    "trailer": "预告",
+    "sample": "样片",
+    "subtitle": "字幕",
+    "artwork": "封面",
+    "metadata": "元数据",
+}
+
+
+def _disc_details(disc):
+    members = disc["members"]
+    details = [f"<p>整盘共 {len(members):,} 项，按同一作品核对，保留相对路径。</p>"]
+    if disc.get("reason"):
+        details.append(f"<p>{_text(disc['reason'])}</p>")
+    details.append("<ul>")
+    for path, role in sorted(members.items()):
+        label = _ROLES.get(role, "同盘资源")
+        details.append(f'<li>{label}　<bdi class="disc-path">{_text(path)}</bdi></li>')
+    details.append("</ul>")
+    return "".join(details)
+
+
 def _details(entry, item, entries, alternatives):
     parts = []
     media = entry.get("media") or {}
@@ -53,6 +78,10 @@ def _details(entry, item, entries, alternatives):
             if media.get(key) is not None:
                 tags.append(f"第 {media[key]} {label}")
         parts.append("<p>匹配作品　" + " · ".join(_text(s) for s in tags if s) + "</p>")
+    if disc := entry.get("disc"):
+        parts.append(_disc_details(disc))
+    elif anchor := entry.get("disc_anchor"):
+        parts.append(f"<p>所属原盘　<bdi>{_text(anchor)}</bdi></p>")
     if entry.get("related"):
         parts.append(f"<p>关联视频　<bdi>{_text(entry['related'])}</bdi></p>")
     if primary := entry.get("winner"):
@@ -79,8 +108,9 @@ def _details(entry, item, entries, alternatives):
     if not parts:
         parts.append("<p>没有额外的识别依据。</p>")
     if item.get("fingerprint"):
+        label = "原盘入口文件指纹" if "disc" in entry else "文件指纹"
         parts.append(
-            '<div class="print"><span>文件指纹</span>'
+            f'<div class="print"><span>{label}</span>'
             f"<code>{_text(item['fingerprint'])}</code>"
             '<button type="button" class="copy" hidden>复制指纹</button>'
             '<span role="status"></span></div>'
@@ -245,6 +275,7 @@ def render(plan, review) -> str:
     total = changed = pending = videos = system = 0
     items = review["items"]
     entries = plan["entries"]
+    count_note = "原盘与多盘套装按组计" if any("disc" in e for e in items.values()) else "视频与附件合计"
     comparison = _comparison_panel(plan.get("content"))
     css = _CSS + (_COMPARE_CSS if comparison else "")
     groups = plan.get("selections", {})
@@ -261,8 +292,10 @@ def render(plan, review) -> str:
             continue
         item = items.get(src, {})
         dst = entry["target"]
-        waiting = entry["status"] == "review" or src in items
+        waiting = src in items or (entry["status"] == "review" and entry.get("disc_anchor", src) == src)
         category = "video" if PurePosixPath(src).suffix.lower() in VIDEO else "side"
+        if "disc" in entry:
+            category = "video"
         if entry["status"] == "system":
             category = "system"
             system += 1
@@ -302,7 +335,7 @@ def render(plan, review) -> str:
   <dl class="stats">
     <div><dt>全部文件</dt><dd>{total:,}</dd><dd class="caption">含 {system:,} 个系统文件</dd></div>
     <div><dt>路径调整</dt><dd>{changed:,}</dd><dd class="caption">含拟移入复核区的文件</dd></div>
-    <div class="amber"><dt>待复核</dt><dd>{pending:,}</dd><dd class="caption">视频与附件合计</dd></div>
+    <div class="amber"><dt>待复核</dt><dd>{pending:,}</dd><dd class="caption">{count_note}</dd></div>
     <div class="amber"><dt>待核视频</dt><dd>{videos:,}</dd><dd class="caption">计入待复核总数</dd></div>
   </dl>{comparison}
   <section class="panel" aria-label="整理明细">
@@ -489,6 +522,7 @@ const rows = [...list.children].map(node => ({
     node, category: node.dataset.type, why: node.querySelector('.why').textContent,
     criterion: node.querySelector('.criterion')?.textContent,
     search: normalize([...node.querySelectorAll('.path')].map(p => p.textContent).join('\\n')),
+    members: normalize([...node.querySelectorAll('.disc-path')].map(p => p.textContent).join('\\n')),
     primary: normalize([...node.querySelectorAll('.primary-path')].map(p => p.textContent).join('\\n'))
 }));
 const size = 40;
@@ -508,6 +542,7 @@ function display() {
     const terms = normalize(query.value.trim()).split(/\\s+/);
     const result = rows.filter(r => included(r) && (!reason.value || reasonOf(r) === reason.value) &&
                                 terms.every(term => r.search.includes(term) ||
+                                    (mode === 'review' && r.members.includes(term)) ||
                                     (mode === 'versions' && r.primary.includes(term))));
     const total = result.length;
     let units = result;

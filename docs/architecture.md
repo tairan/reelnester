@@ -21,6 +21,7 @@ apply      worker journal → staged moves → full audit → explicit baseline
 | `cli`、`config`、`pipeline` | 参数、路径边界和执行顺序，固定本次扫描及证据 ID | 代替识别规则选片或执行文件操作 |
 | `inventory`、`probe` | 本机和 SSH 盘点、NFO 摘要、可选 ffprobe 观测 | 写入媒体树或通过链接递归 |
 | `signals`、`catalog` | 文件级标题、季集、上下文、可信作品目录及来源校正 | 访问网络或决定目标路径 |
+| `discs` | 识别专属原盘、编号套装、关联文件与有作用范围的电影 NFO | 挂载镜像或把同目录的其他作品收进整盘 |
 | `research`、`providers.Store` | 分阶段查询、去重、限流、缓存及错误归类 | 将搜索排名直接当作最终匹配 |
 | `resolve`、`episodes` | 候选排除、版本时长和季集核验，生成 `Decision` | 写入文件或自行发起请求 |
 | `layout`、`companions`、`planner` | 先分配作品根及视频版本，再绑定唯一附件，最后预留完整路径 | 用遍历先后解决同名冲突 |

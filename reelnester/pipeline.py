@@ -13,7 +13,7 @@ from .projection import project
 from .providers import Store, cache_name
 from .quality import POLICY
 from .report import render
-from .research import acquire
+from .research import acquire, active_corrections
 from .resolve import resolve
 from .review import prior_targets
 from .signals import extract, in_review
@@ -31,6 +31,8 @@ class Result:
 def _bundle(index, streams, catalog, aliases, corrections, store, web):
     signals = extract(index["rows"], streams)
     facts = acquire(signals, store, catalog, aliases=aliases, corrections=corrections, web=web)
+    if corrections:
+        facts["corrections"] = active_corrections(signals, corrections, index["rows"])
     queries = [dict(key=list(k), cache=cache_name(k), error=e) for k, e in store.queries().items()]
     return dict(
         schema=1,
@@ -135,6 +137,7 @@ def calculate(index, bundle):
         content=content.evaluate(index, bundle["content"]) if "content" in bundle else None,
         review_hints=bundle.get("review_hints"),
         corrections=bundle["facts"]["corrections"],
+        works=bundle["facts"]["works"],
     )
     reasons = {p: {str(k): v for k, v in d.rejected.items()} for p, d in decisions.items() if d.rejected}
     return Result(index, plan, review, reasons)
@@ -196,7 +199,9 @@ def _target_catalog(plan, bundle):
     for e in plan["entries"].values():
         m = e.get("media")
         if m and e["status"] in ("keep", "move"):
-            work = bundle["facts"]["works"][work_key(m["kind"], m["id"])]
+            work = (
+                e.get("disc", {}).get("work") or bundle["facts"]["works"][work_key(m["kind"], m["id"])]
+            )
             catalog.add(work, "/".join(e["target"].split("/")[:2]))
     return catalog
 
@@ -295,8 +300,9 @@ def verify(db, settings: Settings, *, live=False):
     )
     projected, follow_up = _projected(repeat, bundle, settings)
     changes = projected.plan["stats"]["proposed_moves"]
-    prior = {e["target"] for e in repeat.review["items"].values()}
-    retained = set(projected.review["items"])
+
+    prior = {e["target"]: e.get("disc", {}).get("members") for e in repeat.review["items"].values()}
+    retained = {p: e.get("disc", {}).get("members") for p, e in projected.review["items"].items()}
     report = dict(
         plan_id=plan["plan_id"],
         replayed=True,
