@@ -57,6 +57,7 @@ mise run preview -- --config ./library.toml --online
 | 格式化、静态检查、测试 | `mise run format`、`mise run lint`、`mise run test` |
 | 完整开发检查、独立执行演练 | `mise run check`、`mise run smoke` |
 | [量化验收与故障演练](docs/benchmark.md) | `mise run benchmark` |
+| [导出版本化报告、迁移快照或接入插件](docs/interfaces.md) | `mise run contract` 查看接口，`mise run report -- --state ./preview` 读取已保存的决定 |
 | [大规模目录对账](docs/index.md) | `mise run index -- --config ./library.toml`，加 `--changes` 查看最近一批差异 |
 | [预览已到齐的新文件](docs/arrivals.md) | `mise run arrivals -- --config ./intake.toml --policy ./arrivals.toml` |
 | [选择播放器命名模板、验收后刷新](docs/players.md) | `mise run refresh -- --help`，默认只预览 |

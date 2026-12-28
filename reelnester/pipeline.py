@@ -20,7 +20,7 @@ from .review import prior_targets
 from .signals import extract, in_review
 from .tree import digest, require
 
-IDENTITY_POLICY = "episode-orders-1"
+IDENTITY_POLICY = repository.IDENTITY_POLICY
 
 
 @dataclass(frozen=True)
@@ -157,10 +157,7 @@ def collect(index, settings: Settings, online=False, *, prior=None, inherited=No
 
 def calculate(index, bundle, *, postponed=None):
     """Compile a report from frozen data, including all unresolved items."""
-    require(
-        bundle.get("identity_policy", IDENTITY_POLICY) == IDENTITY_POLICY,
-        "unknown identity policy, use the original version or regenerate preview",
-    )
+    repository.check_evidence_version(bundle, persisted=False)
     require(index["scan_id"] == bundle["scan_id"], "evidence for a different snapshot")
     choices = postponed
     batch = bundle.get("batch_review")
@@ -457,6 +454,7 @@ def projection_checks(result, bundle, settings):
 def published(db, folder):
     plan = read(folder / "plan.json")
     require(isinstance(plan, dict) and isinstance(plan.get("plan_id"), str), "invalid published plan")
+    repository.check_schema(plan, "plan")
     require(plan == repository.load_plan(db, plan["plan_id"]), "published plan differs from catalog")
     index = inventory.load(db, plan["scan_id"])
     _, bundle = repository.evidence(db, index["scan_id"], plan["evidence_id"])
@@ -498,7 +496,9 @@ def verify(db, settings: Settings, *, live=False, publish=True):
 
 def _check_exports(folder, index, plan, bundle, repeat):
     require(index == read(folder / "index.json"), "published index differs from catalog")
-    require(bundle == read(folder / "evidence.json"), "published evidence differs from catalog")
+    exported = read(folder / "evidence.json")
+    repository.check_evidence_version(exported)
+    require(bundle == exported, "published evidence differs from catalog")
     require(_changes(plan) == read(folder / "changes.json"), "published changes differ from plan")
     if "selections" in plan or (folder / "selections.json").exists():
         require(

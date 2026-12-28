@@ -3,13 +3,11 @@
 import inspect
 import json
 import re
-import sqlite3
 import subprocess
-from contextlib import closing
 from pathlib import Path
 
 from . import inventory, pipeline, repository, worker
-from .io import check_database, read, write
+from .io import read, write
 from .research import active_corrections
 from .signals import extract
 from .tree import digest, require
@@ -140,14 +138,8 @@ def check_inputs(db, settings, index, plan, bundle, *, reviewing=False):
 def reviewed_preview(settings):
     """Read a current, reproducible preview without publishing or creating SQLite files."""
     folder = settings.state
-    database = folder / "catalog.sqlite"
-    check_database(database, "catalog")
-    require(database.is_file() and (folder / "plan.json").is_file(), "missing preview, run all first")
-    for suffix in ("-journal", "-wal"):
-        side = database.with_name(database.name + suffix)
-        require(not side.exists() or not side.stat().st_size, "catalog busy")
-    uri = database.resolve().as_uri() + "?mode=ro&immutable=1"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
+    require((folder / "plan.json").is_file(), "missing preview, run all first")
+    with repository.readonly_catalog(folder) as db:
         index, plan, bundle = pipeline.published(db, folder)
         require(index["root"] == settings.source.root, "different library")
         check_inputs(db, settings, index, plan, bundle, reviewing=True)
