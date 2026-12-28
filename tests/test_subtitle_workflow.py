@@ -53,7 +53,7 @@ def fixture(base):
     return config
 
 
-def render(root, video, size):
+def render(root, video, size, *, forced=False):
     subprocess.run(
         [
             "ffmpeg",
@@ -77,6 +77,7 @@ def render(root, video, size):
             "srt",
             "-metadata:s:s:0",
             "language=eng",
+            *(["-disposition:s:0", "forced"] if forced else []),
             str(root / video),
         ],
         check=True,
@@ -217,6 +218,35 @@ class Workflow(unittest.TestCase):
                     self.assertEqual(self.copy(run["plan_id"], sub)["offset_ms"], 2000)
                 else:
                     self.assertIn("no verified", self.copy(run["plan_id"], sub, code=2))
+
+    def test_shared_language_word_needs_an_actual_title_boundary(self):
+        season = self.state / "cache" / cache_name(("season", 901, 1))
+        seed = read(season)
+        seed["value"][0]["runtime"] = 2
+        write(season, seed)
+        render(self.root, VIDEO, "160x90", forced=True)
+        for p in (ORIGINAL, DRIFT, LATE, MISTAGGED, CUT):
+            (self.root / p).unlink()
+        old_video, old_side = VIDEO, FIXED
+        for shared, label in ((".en", ".forced"), (".Crossing.eng", ".eng.forced")):
+            video = STEM + shared + ".mkv"
+            side = STEM + shared + ".forced.srt"
+            (self.root / old_video).rename(self.root / video)
+            (self.root / old_side).rename(self.root / side)
+            old_video, old_side = video, side
+            with self.subTest(shared=shared):
+                result = self.run_command("all", "--probe")
+                plan = read(self.state / "plan.json")
+                record = plan["subtitles"]["external"][side]
+                self.assertTrue(record["forced"])
+                self.assertEqual(record["suffix"], label)
+                if label == ".forced":
+                    self.assertEqual((record["status"], record["languages"]), ("insufficient", []))
+                    self.assertTrue(plan["entries"][side]["target"].endswith("S01E01.forced.srt"))
+                    self.assertIn("no verified", self.copy(result["plan_id"], side, code=2))
+                else:
+                    self.assertEqual((record["status"], record["languages"]), ("fixed_offset", ["en"]))
+                    self.assertEqual(self.copy(result["plan_id"], side)["offset_ms"], 2000)
 
     def test_archive_increment_does_not_bind_common_episode_titles(self):
         stem = "TV Shows/Night Ferry (2019)/Season 01/Night Ferry (2019) - S01E01 - Crossing"

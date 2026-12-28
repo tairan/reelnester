@@ -209,10 +209,14 @@ class SubtitlePaths(unittest.TestCase):
                 stem = DEST + "." + title
                 names = [stem + sep + "eng.srt" for sep in "._-"]
                 index = snapshot(stem + ".srt", *names, existing=[stem + ".mkv"])
-                sources = companions.subtitle_sources(index["rows"])
-                self.assertEqual(sources[stem + ".srt"]["suffix"], "")
-                for p in names:
-                    self.assertEqual(sources[p]["suffix"], ".eng")
+                decision = episode()
+                other = episode()
+                other.media.update(episode_name="Crossing")
+                for decisions in (None, {stem + ".mkv": decision}, {stem + ".mkv": other}):
+                    sources = companions.subtitle_sources(index["rows"], decisions=decisions)
+                    self.assertEqual(sources[stem + ".srt"]["suffix"], "")
+                    for p in names:
+                        self.assertEqual(sources[p]["suffix"], ".eng")
 
     def test_archived_episode_title_cannot_distinguish_two_existing_editions(self):
         for label in ("1080p", "Extended"):
