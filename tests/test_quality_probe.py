@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from itertools import permutations
 from pathlib import Path
 from unittest.mock import patch
 
@@ -168,6 +169,44 @@ class ComparisonTests(unittest.TestCase):
                 self.assertEqual(choice, quality.Choice("a", reason + "优先"))
         cross_codec = measurement(codec="h264", hdr="PQ", rate=9000000)
         self.assertIsNone(quality.choose(("a", "b"), (), {"a": base, "b": cross_codec}, {}).winner)
+
+    def test_eliminated_copy_cannot_disable_a_later_metric_in_any_order(self):
+        for old, new, third, reason in (
+            (
+                measurement(rate=9000000),
+                measurement(rate=4000000, subtitles=["eng"]),
+                measurement(1280, codec="h264"),
+                "实测画面像素、同编码视频码率优先",
+            ),
+            (
+                measurement(hdr="PQ"),
+                measurement(hdr="SDR", bit_depth=12),
+                measurement(1280, hdr=""),
+                "实测画面像素、高动态范围优先",
+            ),
+            (
+                measurement(hdr="PQ", bit_depth=12),
+                measurement(hdr="HLG", bit_depth=10, rate=9000000),
+                measurement(hdr="SDR", bit_depth=0),
+                "高动态范围、视频位深优先",
+            ),
+            (
+                measurement(bitrate=6500000),
+                measurement(bitrate=5500000),
+                measurement(1280, codec="h264"),
+                "实测画面像素、同编码同档总码率优先",
+            ),
+        ):
+            probes = {"old": old, "new": new, "third": third}
+            for members in permutations(probes):
+                with self.subTest(reason=reason, members=members):
+                    choice = quality.choose(members, ("old",), probes, {})
+                    self.assertEqual(choice, quality.Choice("old", reason))
+
+    def test_lower_resolution_copy_must_still_pass_group_checks(self):
+        for third in (measurement(1280, audio=[]), measurement(1280, seconds=2200)):
+            probes = {"old": measurement(rate=9000000), "new": measurement(), "third": third}
+            self.assertIsNone(quality.choose(tuple(probes), ("old",), probes, {}).winner)
 
     def test_missing_optional_metrics_do_not_penalize_a_version(self):
         minimal = measurement(subtitles=["eng"])

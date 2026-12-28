@@ -76,22 +76,34 @@ def _lossless(item):
     return any(a["codec"] in _LOSSLESS or a["codec"].startswith("pcm_") for a in item["audio"])
 
 
-def _metrics(data):
-    """Compare like with like. Missing measurements never become a low score."""
-    yield "实测画面像素", lambda t: t["width"] * t["height"]
-    if all(t.get("hdr") in _RANGES for t in data):
-        yield "高动态范围", lambda t: t["hdr"] != "SDR"
-    if all(_valid_depth(t.get("bit_depth")) for t in data):
-        yield "视频位深", lambda t: t["bit_depth"]
-    same_codec = len({t["codec"] for t in data}) == 1
-    if same_codec and all(_positive(t.get("video_bitrate")) for t in data):
-        yield "同编码视频码率", lambda t: t["video_bitrate"]
-    yield "无损音轨", _lossless
-    yield "最大音轨声道数", lambda t: max(track["channels"] for track in t["audio"])
-    yield "音轨数量", lambda t: len(t["audio"])
-    yield "内封字幕数量", lambda t: len(t["subtitles"])
-    if same_codec and all(_positive(t.get("bitrate")) for t in data):
-        yield "同编码同档总码率", lambda t: t["bitrate"]
+def _comparable_rate(items, field):
+    return len({t["codec"] for t in items}) == 1 and all(_positive(t.get(field)) for t in items)
+
+
+# Each optional metric must be comparable across the candidates still tied at that step.
+_METRICS = (
+    ("实测画面像素", lambda t: t["width"] * t["height"], None),
+    (
+        "高动态范围",
+        lambda t: t["hdr"] != "SDR",
+        lambda items: all(t.get("hdr") in _RANGES for t in items),
+    ),
+    (
+        "视频位深",
+        lambda t: t["bit_depth"],
+        lambda items: all(_valid_depth(t.get("bit_depth")) for t in items),
+    ),
+    (
+        "同编码视频码率",
+        lambda t: t["video_bitrate"],
+        lambda items: _comparable_rate(items, "video_bitrate"),
+    ),
+    ("无损音轨", _lossless, None),
+    ("最大音轨声道数", lambda t: max(track["channels"] for track in t["audio"]), None),
+    ("音轨数量", lambda t: len(t["audio"]), None),
+    ("内封字幕数量", lambda t: len(t["subtitles"]), None),
+    ("同编码同档总码率", lambda t: t["bitrate"], lambda items: _comparable_rate(items, "bitrate")),
+)
 
 
 def choose(members, incumbents, probes, signals, alignments=()):
@@ -104,25 +116,27 @@ def choose(members, incumbents, probes, signals, alignments=()):
         if any(known.get(k) and known[k] != item[k] for k in ("width", "height", "codec", "seconds")):
             return Choice(None, "版本技术信息与首次探测冲突")
     durations = [t["seconds"] for t in measurements.values()]
-    remaining = list(members)
     reasons = []
     if max(durations) - min(durations) > max(30, min(durations) / 100):
         pair = sorted(members, key=lambda p: probes[p]["seconds"])
         if len(pair) != 2 or not supported(*pair, probes, alignments):
             return Choice(None, "版本时长差异过大，需核对剪辑和完整性")
         reasons.append("三段音频偏移一致")
-    for name, metric in _metrics(measurements.values()):
-        values = {p: metric(measurements[p]) for p in remaining}
+    remaining = measurements
+    for name, metric, comparable in _METRICS:
+        if comparable and not comparable(remaining.values()):
+            continue
+        values = {p: metric(item) for p, item in remaining.items()}
         if len(set(values.values())) == 1:
             continue
         best = max(values.values())
-        remaining = [p for p in remaining if values[p] == best]
+        remaining = {p: item for p, item in remaining.items() if values[p] == best}
         reasons.append(name)
         if len(remaining) == 1:
-            return Choice(remaining[0], "、".join(reasons) + "优先")
+            return Choice(next(iter(remaining)), "、".join(reasons) + "优先")
     # A missing discriminator or two different codecs cannot establish a tie.
-    first = measurements[remaining[0]]
-    if any(measurements[p] != first or not _positive(measurements[p].get("bitrate")) for p in remaining):
+    first = next(iter(remaining.values()))
+    if any(item != first or not _positive(item.get("bitrate")) for item in remaining.values()):
         return Choice(None, "版本指标不可直接比较")
     winner = min(remaining, key=lambda p: (p not in incumbents, len(p), p))
     tie = "保留已归档路径" if winner in incumbents else "按路径长度及字典序选定主版"

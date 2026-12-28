@@ -50,6 +50,21 @@ class VersionInputs(unittest.TestCase):
                     self.assertIn("下载", review["items"][src]["check"])
                 self.assertEqual(plan["entries"][self.old]["status"], "keep")
 
+    def test_marker_after_video_extension_holds_partial_file_and_companions(self):
+        side = self.source[:-4] + ".zh.srt"
+        for tag in ("partial", "INCOMPLETE", "truncated", "Downloading", "下载中", "未完成"):
+            partial = self.source + "." + tag
+            for files in [(partial, side), (self.source, partial, side)]:
+                with self.subTest(tag=tag, paired=self.source in files):
+                    ix = snapshot(*files, existing=[self.old])
+                    tech = {self.source: probe(3840), self.old: probe()}
+                    plan, review = build(ix, tech, catalog=self.catalog)
+                    self.assertFalse(plan["selections"])
+                    self.assertEqual(plan["stats"]["proposed_moves"], 0)
+                    self.assertEqual(set(review["items"]), set(files))
+                    for src in files:
+                        self.assertIn("下载", review["items"][src]["check"])
+
     def test_download_marker_uses_the_same_path_folding_as_the_plan(self):
         marker = self.source[:-4] + ".MKV.aria2"
         ix = snapshot(self.source, marker, existing=[self.old])

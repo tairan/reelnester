@@ -258,7 +258,7 @@ def incomplete_members(rows):
         if row["kind"] != "file" or row["change"] == "system":
             continue
         item = Path(p)
-        marker = item.suffix.casefold() in _DOWNLOAD_SUFFIXES
+        marker = item.suffix.casefold() in _DOWNLOAD_SUFFIXES or bool(_UNFINISHED.fullmatch(item.suffix))
         video = item.with_suffix("") if marker else item
         if video.suffix.casefold() not in VIDEO:
             continue
