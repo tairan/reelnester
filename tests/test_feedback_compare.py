@@ -225,3 +225,47 @@ class FeedbackCompareTests(unittest.TestCase):
         self.rows[SIDE + ".part"] = dict(self.rows[SIDE], inode=8)
         self.base["entries"][SIDE + ".part"] = self.entries[SIDE + ".part"] = review(SIDE + ".part")
         self.assertFalse(self.codes())
+
+    def test_review_only_variants_use_the_full_release_context(self):
+        self.bundle["facts"]["works"] = {"tv/901": dict(name="Beacon", aliases=["Starlight"])}
+        for name, repeated in [
+            ("Season 1/Lantern.E01.mkv", True),
+            ("Season 1/Lantern.EP01.mkv", True),
+            ("Season 1/Lantern.E01.Extended.mkv", True),
+            ("Season 1/Lantern.第1集.mkv", True),
+            ("Lantern/Season 1/01.mkv", True),
+            ("Lantern/Season 1/E01.mkv", True),
+            ("Lantern/Season 1/S01E01.mkv", True),
+            ("Beacon/Season 1/E01.mkv", True),
+            ("Starlight/Season 1/01.mkv", True),
+            ("OtherShow/Season 1/01.mkv", False),
+            ("Lantern/Season 2/E01.mkv", False),
+            ("Lantern/Season 1/E05.mkv", False),
+            ("Lantern/Season 1/OtherShow.E01.mkv", False),
+        ]:
+            with self.subTest(name=name):
+                variant = "_Incoming/" + name
+                self.rows[variant] = dict(self.rows[NEGATIVE], inode=101)
+                self.base["entries"][variant] = self.entries[variant] = review(variant)
+                self.truth = {HIT: expected(), variant: dict(status="review")}
+                if repeated:
+                    self.assertTrue({"negative", "overlap"} <= self.codes())
+                else:
+                    self.assertFalse(self.codes())
+                del self.rows[variant], self.base["entries"][variant], self.entries[variant]
+
+    def test_renamed_training_file_can_be_identified_by_episode_sidecar(self):
+        self.base["entries"][TRAIN]["media"]["episode_id"] = 7021
+        self.entries[TRAIN]["media"]["episode_id"] = 7021
+        video = "_Incoming/Unknown.S01E01.mkv"
+        self.rows[video] = dict(self.rows[NEGATIVE], inode=102)
+        self.rows[video[:-4] + ".nfo"] = dict(
+            self.rows[NEGATIVE],
+            inode=103,
+            nfo=dict(type="episodedetails", season=1, episode=1, tmdb=7021),
+        )
+        self.base["entries"][video] = self.entries[video] = review(video)
+        self.truth = {HIT: expected(), video: dict(status="review")}
+        self.assertTrue({"negative", "overlap"} <= self.codes())
+        self.rows[video[:-4] + ".nfo"]["nfo"]["tmdb"] = 8888
+        self.assertFalse(self.codes())

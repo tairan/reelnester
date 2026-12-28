@@ -14,10 +14,13 @@ from .io import check_database
 from .tree import digest, require
 
 
-def _trial(settings, index, base, bundle, example, exclusions, truth):
+def _trial(settings, index, base, bundle, example, exclusions, truth, corrections):
     # Derivation has no access to holdout answers. Even a rejected attempt keeps
     # its inputs bound to the report so it cannot stand in for a later trial.
-    rule = feedback_rules.derive(index, bundle, base, example, exclusions)
+    # A blocked file cannot train the resolver. Its human review still
+    # constrains the trial and disqualifies it as independent evidence.
+    inactive = {p: ref for p, ref in corrections.items() if p not in bundle["facts"]["corrections"]}
+    rule = feedback_rules.derive(index, bundle, base, example, exclusions, inactive=inactive)
     pid = base["plan_id"]
     labels = policy_compare.labels(truth, {pid: base})[pid]
     feedback = dict(
@@ -27,6 +30,8 @@ def _trial(settings, index, base, bundle, example, exclusions, truth):
         exclude=exclusions,
         audit=digest(labels),
     )
+    if inactive:
+        feedback["inactive_corrections"] = inactive
     proposed = dict(bundle, feedback=feedback)
     report = dict(
         schema=1,
@@ -127,11 +132,13 @@ def command(
         require("policy" not in plan, "revert the active policy before testing feedback")
         # The trial captures live times once its scope is known. Reverting
         # verifies the original plan live, not the obsolete approval times.
-        review_trial.check_source(db, settings, index, plan, bundle, live=False)
+        corrections = review_trial.check_source(db, settings, index, plan, bundle, live=False)
         if revert is not None:
             return review_trial.restore(db, settings, index, plan, revert, "feedback")
         require("feedback" not in plan, "revert the active feedback rule before testing another")
-        report, proposed, result = _trial(settings, index, plan, bundle, example, exclusions, truth)
+        report, proposed, result = _trial(
+            settings, index, plan, bundle, example, exclusions, truth, corrections
+        )
         return review_trial.offer(
             db,
             settings,

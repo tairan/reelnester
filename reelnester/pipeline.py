@@ -180,7 +180,15 @@ def calculate(index, bundle, *, postponed=None):
             feedback["base_plan_id"] == control["plan_id"]
             and feedback["base_evidence_id"] == control["evidence_id"]
             and not rule["blockers"]
-            and rule == derive(index, base, control, rule["example"], feedback["exclude"]),
+            and rule
+            == derive(
+                index,
+                base,
+                control,
+                rule["example"],
+                feedback["exclude"],
+                inactive=feedback.get("inactive_corrections"),
+            ),
             "feedback no longer matches its original corrections",
         )
     if "batch_review" in bundle:

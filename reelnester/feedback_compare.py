@@ -16,19 +16,28 @@ def _video(path):
     return Path(path).suffix.lower() in VIDEO
 
 
-def _overlap(rows, bundle, base, rule, truth, before):
+def _overlap(rows, bundle, base, rule, truth, before, reviewed):
     """Exclude corrections, their observed copies and other cuts of a training episode."""
-    reviewed = rule["sources"].keys() | bundle["facts"]["corrections"].keys()
     inodes = {rows[p]["inode"] for p in reviewed}
     digests = base.get("content", {}).get("digests", {})
     copies = {digests[p] for p in reviewed if p in digests}
     scope = rule["scope"]
     episodes = {source["episode"] for source in rule["sources"].values()}
+    episode_ids = {
+        m["episode_id"]
+        for p in rule["sources"]
+        if (m := base["entries"][p].get("media")) and m.get("episode_id")
+    }
+    signals = extract(rows, bundle["streams"], include=truth, orders=bundle["facts"].get("orders", ()))
     titles = {title_key(scope["title"])}
     if work := bundle["facts"].get("works", {}).get(rule["work"]):
         titles.update(work_titles(work))
     for path, ref in truth.items():
         if path in reviewed or rows[path]["inode"] in inodes or digests.get(path) in copies:
+            yield path
+            continue
+        sig = signals.get(path)
+        if sig and sig.ep_nfo.get("tmdb") in episode_ids:
             yield path
             continue
         identity = ref if "work" in ref else before[path]
@@ -40,8 +49,20 @@ def _overlap(rows, bundle, base, rule, truth, before):
             ):
                 yield path
         elif _video(path):
-            # A review-only label supplies no identity. Recognize a renamed copy by
-            # the original release title and numbering, even outside its folder.
+            # A status label cannot prove independence. Use the same episode,
+            # series and season folder evidence as the original resolver.
+            if (
+                sig
+                and sig.season == scope["season"]
+                and sig.episode in episodes
+                and (
+                    f"tv/{sig.nfo_id}" == rule["work"]
+                    or any(title_key(t) in titles for t in sig.file_names or sig.titles)
+                )
+            ):
+                yield path
+                continue
+            # Explicit original numbering still matters when metadata disagrees.
             stem = Path(path).stem
             season, episode, cut, _ = code(stem)
             if (
@@ -96,6 +117,8 @@ def compare(index, bundle, base, candidate, rule, truth):
     promoted = set()
     matches = rule["matches"]
     scope = rule["scope"]
+    reviewed = rule["sources"].keys() | bundle["facts"]["corrections"].keys()
+    reviewed.update(candidate.get("feedback", {}).get("inactive_corrections", {}))
 
     def block(code, source, reason):
         blockers.setdefault((code, source), dict(code=code, source=source, reason=reason))
@@ -123,7 +146,7 @@ def compare(index, bundle, base, candidate, rule, truth):
             if (
                 path not in matches
                 or path in rule["exceptions"]
-                or path in bundle["facts"]["corrections"]
+                or path in reviewed
                 or not feedback_rules.in_scope(path, scope)
                 or matches[path]["fingerprint"] != fingerprint(rows[path])
             ):
@@ -158,7 +181,7 @@ def compare(index, bundle, base, candidate, rule, truth):
             ):
                 block("destination", path, "附件未随对应视频归档")
 
-    excluded = set(_overlap(rows, bundle, base, rule, truth, before))
+    excluded = set(_overlap(rows, bundle, base, rule, truth, before, reviewed))
     for path, ref in sorted(truth.items()):
         old, new = before[path], after[path]
         prior, correct = _matches(old, ref), _matches(new, ref)

@@ -6,12 +6,13 @@ from .tree import digest, require
 
 
 def check_source(db, settings, index, plan, bundle, *, live=True):
-    execution.check_inputs(db, settings, index, plan, bundle, reviewing=True)
+    corrections = execution.check_inputs(db, settings, index, plan, bundle, reviewing=True)
     verification = pipeline.verify(db, settings, live=live, publish=False)
     require(
         verification["plan_id"] == plan["plan_id"] and verification["ok"],
         "preview or live source changed, regenerate and review first",
     )
+    return corrections
 
 
 def _publish(db, settings, prior, bundle, result, key):

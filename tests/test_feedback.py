@@ -372,3 +372,117 @@ class FeedbackTests(unittest.TestCase):
         request = [*self.args, "--enable", trial["fingerprint"]]
         self.assertIn("--confirm", self.call(*request, "--confirm", episode(5), code=2))
         self.assertTrue(self.call(*request)["enabled"])
+
+    def test_an_episode_renamed_using_its_season_directory_cannot_be_the_only_negative(self):
+        copy = "_Incoming/Season 1/Willow.E02.mkv"
+        (self.root / copy).write_bytes((self.root / episode(2)).read_bytes())
+        pipeline.run("all", self.settings)
+        self.control = self.plan()
+        self.labels[copy] = self.labels.pop(CONTROL)
+        self.save_labels()
+        proof = execution.run("preflight", self.settings)
+        trial = self.call(*self.args, code=1)
+        report = read(Path(trial["report"]))
+        self.assertEqual(report["labels"][copy]["category"], "excluded")
+        self.assertTrue({"negative", "overlap"} <= {b["code"] for b in report["blockers"]})
+        refused = self.call(
+            *self.args, "--enable", trial["fingerprint"], "--confirm", episode(5), code=1
+        )
+        self.assertFalse(refused["enabled"])
+        self.assertEqual(self.plan(), self.control)
+        self.assertEqual(read(self.state / "preflight.json"), proof)
+
+    def conflict_preview(self, *paths):
+        for path in paths:
+            (self.root / path).with_suffix(".nfo").write_text(
+                "<episodedetails><season>1</season><episode>3</episode></episodedetails>"
+            )
+        pipeline.run("all", self.settings)
+        self.control = self.plan()
+        self.save_labels()
+
+    def filtered_note(self, path, **ref):
+        rows = read(self.state / "index.json")["rows"]
+        note = dict(fingerprint=fingerprint(rows[path]), source="manual review", **ref)
+        write(self.notes, {**read(self.notes), path: note})
+
+    def test_inactive_holds_are_not_independent_negative_labels(self):
+        self.conflict_preview(CONTROL)
+        self.filtered_note(CONTROL, hold=True)
+        pipeline.run("all", self.settings)
+        self.assertNotIn(CONTROL, read(self.state / "evidence.json")["facts"]["corrections"])
+        trial = self.call(*self.args, code=1)
+        report = read(Path(trial["report"]))
+        self.assertEqual(report["labels"][CONTROL]["category"], "excluded")
+        self.assertTrue({"negative", "overlap"} <= {b["code"] for b in report["blockers"]})
+        self.assertEqual(self.plan(), self.control)
+
+    def test_inactive_conflicting_notes_in_scope_and_in_other_containers(self):
+        other = str(Path(episode(5)).with_suffix(".mp4"))
+        (self.root / other).write_bytes(b"alternate")
+        self.conflict_preview(episode(5))
+        cases = [
+            (episode(5), dict(hold=True)),
+            (episode(5), dict(kind="tv", id=902, season=1, episode=5)),
+            (episode(5), dict(kind="tv", id=901, season=1, episode=6)),
+            (other, dict(hold=True)),
+        ]
+        original = read(self.notes)
+        for path, note in cases:
+            with self.subTest(path=path, note=note):
+                write(self.notes, original)
+                self.filtered_note(path, **note)
+                trial = self.call(*self.args, code=1)
+                report = read(Path(trial["report"]))
+                self.assertIn(("conflict", path), {(b["code"], b["source"]) for b in report["blockers"]})
+                self.assertFalse(
+                    self.call(*self.args, "--enable", trial["fingerprint"], code=1)["enabled"]
+                )
+                self.assertEqual(self.plan(), self.control)
+                if path == episode(5):
+                    self.assertIn(
+                        "uncorrected", self.call(*self.args, "--exclude", path, "omit", code=2)
+                    )
+
+    def test_filtered_notes_expire_trial_preflight_and_first_apply(self):
+        self.conflict_preview(episode(5))
+        original = read(self.notes)
+        trial = self.call(*self.args)
+        self.filtered_note(episode(5), hold=True)
+        self.assertIn("stale", self.call(*self.args, "--enable", trial["fingerprint"], code=2))
+        write(self.notes, original)
+        approved = self.call(*self.args, "--enable", trial["fingerprint"])
+        self.assertTrue(approved["enabled"])
+        proof = execution.run("preflight", self.settings)
+        self.filtered_note(episode(5), hold=True)
+        with self.assertRaisesRegex(ValueError, "corrections changed"):
+            execution.run("preflight", self.settings)
+        with self.assertRaisesRegex(ValueError, "corrections changed"):
+            execution.run("apply", self.settings, fingerprint=proof["fingerprint"])
+        self.assertTrue((self.root / episode(4)).is_file())
+        write(self.notes, original)
+        self.assertTrue(self.call("--revert", approved["plan_id"])["reverted"])
+
+    def test_unrelated_inactive_note_is_frozen_but_never_a_training_source(self):
+        other = "_Incoming/Season 1/Willow.S01E07.mkv"
+        (self.root / other).write_bytes(b"another episode")
+        self.conflict_preview(other)
+        trial = self.call(*self.args)
+        original = read(self.notes)
+        self.filtered_note(other, hold=True)
+        execution.run("preflight", self.settings)
+        self.assertIn("stale", self.call(*self.args, "--enable", trial["fingerprint"], code=2))
+        approved = self.enable()
+        self.assertTrue(approved["enabled"])
+        feedback = self.plan()["feedback"]
+        self.assertIn(other, feedback["inactive_corrections"])
+        self.assertNotIn(other, feedback["rule"]["sources"])
+        self.assertTrue(pipeline.run("verify", self.settings, live=True)["ok"])
+        execution.run("preflight", self.settings)
+        updated = read(self.notes)
+        write(self.notes, original)
+        with self.assertRaisesRegex(ValueError, "corrections changed"):
+            execution.run("preflight", self.settings)
+        write(self.notes, updated)
+        self.assertTrue(self.call("--revert", approved["plan_id"])["reverted"])
+        self.assertEqual(self.plan(), self.control)

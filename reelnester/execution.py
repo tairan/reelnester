@@ -117,6 +117,11 @@ def check_inputs(db, settings, index, plan, bundle, *, reviewing=False):
     require(
         aliases == bundle["aliases"]
         and active_corrections(signals, corrections, index["rows"]) == bundle["facts"]["corrections"]
+        and (
+            "feedback" not in bundle
+            or corrections
+            == bundle["facts"]["corrections"] | bundle["feedback"].get("inactive_corrections", {})
+        )
         and not any(
             ref.get("hold") and plan["entries"][p]["status"] in {"move", "duplicate"}
             for p, ref in corrections.items()
@@ -129,6 +134,7 @@ def check_inputs(db, settings, index, plan, bundle, *, reviewing=False):
         settings.check_subtitles == ("subtitles" in bundle),
         "subtitle policy changed, regenerate preview",
     )
+    return corrections
 
 
 def reviewed_preview(settings):

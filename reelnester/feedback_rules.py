@@ -136,16 +136,20 @@ def _copies(plan, scope):
     return {p for group in groups.values() if len(group) > 1 for p in group}
 
 
-def derive(index, bundle, plan, example, exclude):
+def derive(index, bundle, plan, example, exclude, *, inactive=None):
     """Every correction in scope is checked, including holds and dissenting IDs."""
     from . import clues
 
     rows, facts = index["rows"], bundle["facts"]
     require(index["scan_id"] == bundle["scan_id"] == plan["scan_id"], "different feedback snapshots")
-    signals = extract(rows, bundle["streams"], orders=facts.get("orders", ()))
-    notes = facts["corrections"]
+    inactive = inactive or {}
+    check_references({}, inactive, rows)
+    active = facts["corrections"]
+    require(active.keys().isdisjoint(inactive), "ambiguous correction status")
+    signals = extract(rows, bundle["streams"], include=inactive, orders=facts.get("orders", ()))
+    notes = active | inactive
     require(
-        isinstance(example, str) and example in signals and example in notes,
+        isinstance(example, str) and example in signals and example in active,
         "expected a reviewed episode in this preview",
     )
     seed = notes[example]
@@ -206,6 +210,10 @@ def derive(index, bundle, plan, example, exclude):
             why = "同一范围内不同集号的文件具有相同 SHA-256，请复核集号和文件内容"
             block("content", p, why)
             why = exclude.get(p, why)
+        elif p in inactive:
+            if conflict := _conflict(sig, notes[p], seed["id"]):
+                block("conflict", p, conflict)
+            why = conflict or why or "原预览未采纳该校正"
         elif p in notes:
             ref = notes[p]
             try:
