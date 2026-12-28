@@ -13,6 +13,7 @@ from tests.player_acceptance import PROFILES, simulated_scan, stage
 from tests.test_disc_planner import DEST, FILES, ROOT, disc, plan
 from tests.test_naming import FEATURE, SPECIAL, compile_plan
 from tests.test_planner import snapshot
+from tests.test_resolve import MemoryStore, batch, feature, run
 from tests.test_selection import probe
 
 
@@ -47,6 +48,72 @@ class PlayerTests(unittest.TestCase):
 
 
 class MovieSubtitles(unittest.TestCase):
+    def test_verified_multilingual_titles_leave_only_the_actual_release_markers(self):
+        media = dict(
+            FEATURE, name="月上花园", original="Uncut Garden", aliases=["月上花园", "Uncut Garden"]
+        )
+        for spelling in (
+            "月上花园.Uncut.Garden",
+            "月上花园Uncut.Garden",
+            "月上花园 (Uncut Garden)",
+            "Uncut.Garden.月上花园",
+            "Uncut.Garden月上花园",
+        ):
+            original = f"_Incoming/{spelling}.2020.mkv"
+            cut = original[:-4] + ".Uncut.mkv"
+            subtitle = cut[:-4] + ".en.srt"
+            for naming in ("", *PROFILES):
+                with self.subTest(spelling=spelling, naming=naming):
+                    result = compile_plan(
+                        snapshot(original, cut, subtitle),
+                        naming,
+                        {original: media, cut: media},
+                        probes={original: probe(1280), cut: probe()},
+                        best=True,
+                    )
+                    self.assertFalse(result["selections"])
+                    for path, label in ((original, ""), (cut, "uncut")):
+                        row = result["entries"][path]
+                        self.assertEqual(row["status"], "move")
+                        self.assertEqual(archived_edition(row["target"], naming), label)
+                    self.assertEqual(result["entries"][subtitle]["related"], cut)
+
+    def test_local_verified_alias_is_a_title_only_in_the_corresponding_source(self):
+        aliases = {"Uncut Garden": dict(title="Blue Observatory", year="2020", source="box label")}
+        work = feature("Blue Observatory")
+        for suffix, expected in (("", ""), (".Uncut", "uncut")):
+            source = f"_Incoming/Uncut.Garden.2020{suffix}.mkv"
+            signals = batch(source, (95,))
+            (decision,) = run(signals, MemoryStore([work]), aliases=aliases)
+            self.assertEqual(decision.media["name"], work["name"])
+            self.assertEqual(edition(source, decision.media), expected)
+        plain = "_Incoming/Blue.Observatory.2020.Uncut.mkv"
+        (decision,) = run(batch(plain, (95,)), MemoryStore([work]), aliases=aliases)
+        self.assertEqual(edition(plain, decision.media), "uncut")
+
+    def test_numbering_schemes_equally_protect_verified_episode_titles(self):
+        media = dict(SPECIAL, name="Night Ferry", episode_name="月上花园", episode_en="Uncut Garden")
+        for number in ("S01E01", "ABS01", "第一季01", "第1集", "Special.01"):
+            for title in ("Uncut.Garden", "月上花园.Uncut.Garden"):
+                stem = f"Night.Ferry.{number}.{title}"
+                with self.subTest(stem=stem):
+                    self.assertEqual(edition(stem + ".mkv", media), "")
+                    self.assertEqual(edition(stem + ".Uncut.mkv", media), "uncut")
+
+    def test_real_edition_after_a_year_is_not_an_alternative_title(self):
+        media = dict(FEATURE, aliases=["Uncut", "Final Cut"])
+        self.assertEqual(edition("Aurora.2020.Uncut.mkv", media), "uncut")
+        self.assertEqual(edition("Aurora.2020.[Final.Cut].mkv", media), "final cut")
+
+    def test_bare_edition_after_a_title_is_not_another_title(self):
+        media = dict(FEATURE, name="Silent Wing", aliases=["Extended", "Uncut", "Final Cut"])
+        for tag, label in (("Extended", "extended"), ("[Uncut]", "uncut"), ("Final.Cut", "final cut")):
+            for year in ("", ".2020"):
+                path = f"Silent.Wing.{tag}{year}.mkv"
+                with self.subTest(path=path):
+                    self.assertEqual(edition(path, media), label)
+        self.assertEqual(edition("Extended.2020.mkv", media), "")
+
     def test_episode_edition_marker_is_not_a_series_or_episode_title(self):
         prefix = "_Incoming/Uncut.Garden.S00E02.Theatrical.Flower"
         media = dict(SPECIAL, name="Uncut Garden", episode_name="Theatrical Flower")

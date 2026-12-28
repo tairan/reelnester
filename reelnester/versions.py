@@ -4,7 +4,7 @@ import re
 from pathlib import PurePosixPath
 
 from .catalog import title_key, work_titles
-from .signals import EO, SE
+from .signals import ORDER, SPECIAL, code
 
 EDITS = {"Extended", "Director Cut", "Uncut", "NC-17", "Theatrical", "Final Cut"}
 VERSION_MARKERS = (
@@ -33,24 +33,40 @@ _PATTERNS = [
 ]
 
 
-def _without_title(text, titles):
-    """Mask the first complete verified title once, preferring the longest spelling."""
+def has_marker(text):
+    return any(pattern.search(text) for pattern, _ in _PATTERNS)
+
+
+def _without_titles(text, titles, year=""):
+    """Match each spelling once. Keep subsequent release tags, even if they repeat a title."""
     if not titles:
         return text
-    words = list(re.finditer(r"[^\W_]+", text))
+    # A change of script can separate two titles without whitespace.
+    words = list(re.finditer(r"[A-Za-z0-9]+|[^\W_A-Za-z0-9]+", text))
     limit = max(map(len, titles))
+    parts, offset = [], 0
     for index, first in enumerate(words):
-        end = None
+        if first.start() < offset:
+            continue
+        if not titles or (parts and first[0] == year):
+            break
+        match = None
         key = ""
         for word in words[index:]:
             key += title_key(word[0])
             if len(key) > limit:
                 break
             if key and key in titles:
-                end = word.end()
-        if end:
-            return text[: first.start()] + " " + text[end:]
-    return text
+                match = key, word.end()
+        if match:
+            # A bare tag after a matched title is release evidence, even when
+            # the catalog happens to list the same word as an alternate title.
+            if parts and any(p.fullmatch(text[first.start() : match[1]]) for p, _ in _PATTERNS):
+                continue
+            parts.append(text[offset : first.start()])
+            name, offset = match
+            titles.remove(name)
+    return " ".join([*parts, text[offset:]])
 
 
 def release_text(stem, media):
@@ -58,14 +74,21 @@ def release_text(stem, media):
     if not media or not media.get("name"):
         return stem
     titles = work_titles(media)
-    if media["kind"] == "tv" and (code := SE.search(stem) or EO.search(stem)):
-        episodes = {title_key(media[k]) for k in ("episode_name", "episode_en") if media.get(k)}
-        return (
-            _without_title(stem[: code.start()], titles)
-            + code[0]
-            + _without_title(stem[code.end() :], episodes)
-        )
-    return _without_title(stem, titles)
+    titles.update(title_key(t) for t in media.get("source_titles", []))
+    if media["kind"] != "tv":
+        return _without_titles(stem, titles, media.get("year"))
+    # Use the same number boundaries as intake, including Chinese season numbers,
+    # absolute orders and numbered specials. Keep episode names out of the series prefix.
+    mark = code(stem)[2]
+    for match in ORDER.finditer(stem):
+        if match["number"]:
+            mark = min(mark, match.start())
+    if mark == len(stem) and (special := SPECIAL.search(stem)):
+        mark = special.start()
+    episodes = {title_key(media[k]) for k in ("episode_name", "episode_en") if media.get(k)}
+    return _without_titles(stem[:mark], titles, media.get("year")) + _without_titles(
+        stem[mark:], episodes
+    )
 
 
 def markers(path, media):

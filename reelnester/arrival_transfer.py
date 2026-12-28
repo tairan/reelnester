@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .index_walk import check_mounts, stamp
+from .signals import TYPES
 from .tree import path_key, require
 from .worker import _mutable
 
@@ -30,6 +31,32 @@ def _identity(info):
     return [info.st_dev, info.st_ino]
 
 
+def check_group_read(options):
+    if "copy_read_gid" in options:
+        gid = options["copy_read_gid"]
+        require(
+            options["strategy"] == "copy" and type(gid) is int and 0 <= gid < 2**32 - 1,
+            "copy_read_gid requires copy strategy and a numeric group ID",
+        )
+
+
+def _reader(job, item):
+    if item["dst"].partition("/")[0] in TYPES:
+        return job.get("copy_read_gid")
+    return None
+
+
+def _directory(fd, gid, *, created=False):
+    if gid is None:
+        return
+    info = os.fstat(fd)
+    require(info.st_gid == gid, "library directory must inherit copy_read_gid")
+    if created:
+        os.fchmod(fd, 0o750 | (info.st_mode & stat.S_ISGID))
+        os.fsync(fd)
+    require(os.fstat(fd).st_mode & 0o050 == 0o050, "library group needs directory read and search")
+
+
 def _validate(job):
     root, target = Path(job["root"]), Path(job["target"])
     left, right = Path(path_key(str(root))), Path(path_key(str(target)))
@@ -45,6 +72,7 @@ def _validate(job):
         check_mounts(path)
     require(job["phase"] in ("ready", "transferring", "removing", "done"), "invalid transfer phase")
     strategy = job["strategy"]
+    check_group_read(job)
     require(
         strategy in ("auto", "copy", "hardlink", "move") and type(job["seeding"]) is bool,
         "invalid strategy",
@@ -83,6 +111,8 @@ def _parent(job, item, key, *, create=False, preview=False):
     folder = os.open(job[root], _DIRECTORY)
     try:
         require(_identity(os.fstat(folder)) == [device, inode], "arrival root changed")
+        gid = _reader(job, item) if key == "dst" else None
+        _directory(folder, gid)
         parts = item[key].split("/")
         for index, part in enumerate(parts):
             aliases = [entry for entry in os.listdir(folder) if path_key(entry) == path_key(part)]
@@ -95,12 +125,13 @@ def _parent(job, item, key, *, create=False, preview=False):
                 yield None, None
                 return
             if not aliases and create:
-                os.mkdir(part, dir_fd=folder)
+                os.mkdir(part, 0o700 if gid is not None else 0o777, dir_fd=folder)
                 os.fsync(folder)
             child = os.open(part, _DIRECTORY, dir_fd=folder)
             os.close(folder)
             folder = child
             require(os.fstat(folder).st_dev == device, "nested transfer volume")
+            _directory(folder, gid, created=not aliases and create)
     finally:
         os.close(folder)
 
@@ -184,6 +215,16 @@ def _copy(job, item, save, src, name, dst, out):
                 require(source.read(len(block)) == block, "partial copy differs from source")
             shutil.copyfileobj(source, target, _CHUNK)
             target.flush()
+            if (gid := _reader(job, item)) is not None:
+                info = os.fstat(fd)
+                require(
+                    _identity(info) == item["output"]
+                    and info.st_gid == gid
+                    and info.st_nlink == 1
+                    and info.st_size == item["size"],
+                    "check completed copy identity and copy_read_gid",
+                )
+                os.fchmod(fd, 0o640)
             os.fsync(fd)
 
 
@@ -243,6 +284,11 @@ def _verify_files(job, *, full=True):
                 and output.st_mtime_ns == item["output_mtime"],
                 "published file changed",
             )
+            if (gid := _reader(job, item)) is not None:
+                require(
+                    output.st_gid == gid and stat.S_IMODE(output.st_mode) == 0o640,
+                    "unexpected shared copy permissions",
+                )
             digest = _read(fd, name, output, full=full)
             require(not full or digest == item["sha256"], "destination checksum mismatch")
             times = checked[item["src"]] = dict(output_ctime=output.st_ctime_ns)

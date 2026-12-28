@@ -77,6 +77,41 @@ class RefreshTests(unittest.TestCase):
         self.send.assert_not_called()
         self.assertEqual(list(self.library.iterdir()), [])
 
+    def test_explicit_group_read_is_approved_before_copy_and_rechecked_before_refresh(self):
+        self.library.chmod(0o2750)
+        gid = self.library.stat().st_gid
+        self.policy.write_text(self.policy.read_text() + f"copy_read_gid={gid}\n")
+        ready = arrivals.command(self.settings, self.policy)["groups"][0]
+        self.assertEqual(ready["copy_read_gid"], gid)
+        self.assertNotEqual(ready["id"], self.job)
+        self.job = ready["id"]
+        receipt = self.finish()
+        outputs = [self.library / item["dst"] for item in receipt["items"]]
+        self.assertTrue(all(p.stat().st_mode & 0o777 == 0o640 for p in outputs))
+        self.assertTrue(self.invoke("--send")["ok"])
+        self.send.assert_called_once()
+        outputs[0].chmod(0o600)
+        self.invoke("--send", code=2)
+        self.send.assert_called_once()
+
+    def test_only_explicit_copy_can_publish_to_a_numeric_group(self):
+        options = self.policy.read_text()
+        for mode, value in (
+            ("copy", "true"),
+            ("copy", "-1"),
+            ("copy", '"55"'),
+            ("copy", "4294967295"),
+            ("hardlink", "55"),
+            ("move", "55"),
+            ("auto", "55"),
+        ):
+            with self.subTest(mode=mode, value=value):
+                text = options.replace('"copy"', f'"{mode}"').replace("seeding=true", "seeding=false")
+                self.policy.write_text(text + f"copy_read_gid={value}\n")
+                with self.assertRaisesRegex(ValueError, "copy_read_gid"):
+                    arrivals.command(self.settings, self.policy, run=True)
+        self.assertEqual(list(self.library.iterdir()), [])
+
     def test_busy_or_incomplete_delivery_blocks_even_another_finished_job(self):
         self.finish()
         with arrivals._exclusive(self.folder) as acquired:

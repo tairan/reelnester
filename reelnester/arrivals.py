@@ -25,7 +25,8 @@ def _policy(path, settings):
         policy = _DEFAULTS | tomllib.load(f)
     name = policy.pop("target", None)
     require(isinstance(name, str) and name.strip(), "arrivals needs a target directory")
-    require(policy.keys() == _DEFAULTS.keys(), "unknown arrivals policy key")
+    require(policy.keys() - {"copy_read_gid"} == _DEFAULTS.keys(), "unknown arrivals policy key")
+    arrival_transfer.check_group_read(policy)
     require(
         all(type(policy[k]) is bool for k in ("enabled", "seeding")),
         "enabled and seeding must be booleans",
@@ -156,6 +157,8 @@ def _job(settings, policy, bindings, group, online):
         evidence_id=proposal["evidence_id"],
         scan_id=proposal["scan_id"],
     )
+    if "copy_read_gid" in policy:
+        job["copy_read_gid"] = policy["copy_read_gid"]
     job["preferred"] = arrival_transfer.preflight(job)
     return job
 
@@ -191,6 +194,8 @@ def _result(name, status, reason="", job=None):
             strategy=job["strategy"],
             retain_source=job["strategy"] != "move",
         )
+        if "copy_read_gid" in job:
+            result["copy_read_gid"] = job["copy_read_gid"]
     return result
 
 

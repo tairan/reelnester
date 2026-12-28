@@ -105,6 +105,54 @@ class Transfer(unittest.TestCase):
         self.run_job()
         self.assert_success("hardlink")
 
+    def test_shared_copy_resumes_privately_then_grants_only_the_library_group(self):
+        self.target.chmod(0o2750)
+        self.job["copy_read_gid"] = self.target.stat().st_gid
+        origins = [p.stat().st_ctime_ns for p in self.sources]
+        mask = os.umask(0o077)
+        try:
+            transfer.preflight(self.job)
+            self.assertEqual(list(self.target.iterdir()), [])
+            self.interrupt(lambda j: "output" in j["items"][0])
+            self.assertEqual(self.outputs[0].stat().st_mode & 0o777, 0o600)
+            self.run_job()
+        finally:
+            os.umask(mask)
+        self.assert_success("copy")
+        for p in self.outputs:
+            self.assertEqual(p.stat().st_mode & 0o777, 0o640)
+            for parent in (p.parent, p.parent.parent):
+                self.assertEqual(parent.stat().st_mode & 0o777, 0o750)
+                self.assertEqual(parent.stat().st_gid, self.job["copy_read_gid"])
+        self.assertEqual(origins, [p.stat().st_ctime_ns for p in self.sources])
+        self.outputs[0].chmod(0o600)
+        with self.assertRaises(ValueError):
+            transfer.verify(self.job)
+
+    def test_shared_copy_does_not_repair_or_broaden_existing_directories(self):
+        self.target.chmod(0o750)
+        gid = self.target.stat().st_gid
+        self.job["copy_read_gid"] = gid + 1
+        with self.assertRaises(ValueError):
+            transfer.preflight(self.job)
+        self.job["copy_read_gid"] = gid
+        folder = self.target / "Movies"
+        folder.mkdir(mode=0o700)
+        with self.assertRaises(ValueError):
+            self.run_job()
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(list(folder.iterdir()), [])
+
+    def test_shared_copy_excludes_duplicates(self):
+        self.target.chmod(0o750)
+        self.job["copy_read_gid"] = self.target.stat().st_gid
+        for item in self.job["items"]:
+            item["dst"] = "_Review/Duplicates/" + item["dst"]
+        self.run_job()
+        for item in self.job["items"]:
+            path = self.target / item["dst"]
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
     def test_auto_falls_back_only_for_unsupported_links(self):
         self.job.update(strategy="auto")
         with patch("os.link", side_effect=OSError(errno.EIO, "I/O")):
