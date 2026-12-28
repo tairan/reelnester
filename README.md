@@ -63,6 +63,7 @@ mise run preview -- --config ./library.toml --online
 | [按作品回测选版和命名规则](docs/policy.md) | `mise run policy -- --config library.toml --rules rules.toml`，打开返回的离线对比页 |
 | 分步准备清单 | `mise run scan`、`mise run fetch`、`mise run dry-run`、`mise run verify` |
 | [审计已有归档](docs/audit.md) | `mise run audit -- --config ./library.toml`，打开状态目录中的 `audit/review.txt` |
+| [查看健康趋势和升级清单](docs/health.md) | `mise run health -- --config ./library.toml`，打开返回的离线页面。加 `--redact` 导出汇总统计 |
 | [预览 NFO 和海报补全](docs/metadata.md) | `mise run metadata -- --config ./library.toml --targets ./targets.json`，按输出的路径查看离线预览 |
 | [核对字幕、预览偏移](docs/subtitles.md) | `mise run preview -- --config ./library.toml --check-subtitles` |
 | 一次完成预览 | `mise run preview`，对应 `reelnester all` |

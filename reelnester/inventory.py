@@ -147,8 +147,9 @@ def _read_journal(journal):
     }
 
 
-def _native(root, journal=None, *, archive_roots=()):
+def _native(root, journal=None, *, archive_roots=(), storage=False):
     import os
+    import re
     import stat
 
     history = _read_journal(journal) if journal else {}
@@ -163,6 +164,12 @@ def _native(root, journal=None, *, archive_roots=()):
                 path = os.path.relpath(f.path, root)
                 if archive_roots:
                     if folder == root and f.name not in archive_roots:
+                        continue
+                    if (
+                        storage
+                        and os.path.dirname(path) == "_Review"
+                        and not re.fullmatch(r"Duplicates|NeedsIdentification(?:-\d+)?", f.name)
+                    ):
                         continue
                     if system(f.name):
                         continue
@@ -194,6 +201,12 @@ def _native(root, journal=None, *, archive_roots=()):
                     "size": info.st_size,
                 }
                 rows[path] = row
+                if storage and kind == "file":
+                    row.update(
+                        ctime=info.st_ctime_ns,
+                        nlink=info.st_nlink,
+                        blocks=getattr(info, "st_blocks", None),
+                    )
                 if kind == "dir":
                     visit(f.path)
                 elif (
@@ -269,12 +282,13 @@ def _remote(source, *, archive_roots=()):
     return json.loads(result.stdout)
 
 
-def _scan(source, *, archive_roots=()):
+def _scan(source, *, archive_roots=(), storage=False):
+    require(not storage or not source.host, "storage metrics need a local or mounted volume")
     if source.host:
         data = _remote(source, archive_roots=archive_roots)
     else:
         journal = Path(source.journal).expanduser().resolve() if source.journal else None
-        data = _native(Path(source.root), journal, archive_roots=archive_roots)
+        data = _native(Path(source.root), journal, archive_roots=archive_roots, storage=storage)
     require(data["root"] == source.root, "wrong source root")
     if source.journal:
         m = data["manifest"]

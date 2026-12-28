@@ -184,19 +184,8 @@ def _summary(report, suggestions):
     return "\n".join(lines) + "\n"
 
 
-def run(settings, *, as_of=None, deep=()):
-    """Audit all archived files, including unchanged ones. No database or provider updates."""
-    settings.check()
-    source = inventory.Source(settings.root, settings.host)
-    now = datetime.now(timezone.utc)
-    as_of = now.date() if as_of is None else as_of
-    require(type(as_of) is date, "expected an audit date")
-    out = settings.state / "audit"
-    for name in ("report.json", "repairs.json", "review.txt"):
-        path = out / name
-        require(not path.is_symlink() and (not path.exists() or path.is_file()), "unsafe audit output")
-    roots = tuple(TYPES)
-    data = inventory._scan(source, archive_roots=roots)
+def assess(settings, data, as_of, deep, now, *, verified=None, incomplete=()):
+    """Inspect a supplied archive inventory without writing audit or planning state."""
     rows = _ordinary(data["rows"])
     paths = sorted(
         p
@@ -207,40 +196,33 @@ def run(settings, *, as_of=None, deep=()):
     require(deep.issubset(paths), "--deep requires an exact relative path to an archived video")
     # Bonus material has its own technical checks. A trailer must never inherit
     # the feature's expected length or count towards episode coverage.
-    main = {p: row for p, row in rows.items() if not _bonus(p, directory=row["kind"] == "dir")}
+    main = {
+        p: row
+        for p, row in rows.items()
+        if p not in incomplete and not _bonus(p, directory=row["kind"] == "dir")
+    }
     signals = extract(main, {}, include=paths, orders=release_orders(settings))
     store = Store(True, settings.state / "cache", legacy_dir=settings.legacy_cache)
     excluded = (
         p for p, row in data["rows"].items() if p not in rows and row["kind"] != "dir" and not _bonus(p)
     )
     items, expected = audit_identity.inspect(
-        main, signals, store, as_of, _prior(settings, data), excluded=excluded
+        main, signals, store, as_of, _prior(settings, data), excluded=excluded, verified=verified
     )
     items.extend(
         finding("identity_unknown", p, "附属视频单独检查，不套用主片时长或统计季集")
         for p in paths
-        if p not in main
+        if p not in main and p not in incomplete
     )
     items.extend(_layout(rows, paths, data["rows"]))
-    root = settings.probe_root if source.host else Path(source.root)
+    root = settings.probe_root if settings.host else Path(data["root"])
     technical, checks = audit_media.inspect(
-        rows, paths, root, native=not source.host, deep=deep, expected=expected
+        rows, paths, root, native=not settings.host, deep=deep, expected=expected
     )
+    if verified is not None:
+        for path, seconds in expected.items():
+            checks[path]["reference_seconds"] = seconds
     items.extend(technical)
-    # Neither a new arrival nor an unreadable directory may produce a stale repair preview.
-    latest = inventory._scan(source, archive_roots=roots)
-    require(
-        data["fingerprint"] == latest["fingerprint"]
-        and data["rows"].keys() == latest["rows"].keys()
-        and all(
-            inventory.identity(row) == inventory.identity(latest["rows"][p])
-            and row.get("nfo") == latest["rows"][p].get("nfo")
-            and row.get("hidden") == latest["rows"][p].get("hidden")
-            and row.get("hidden_media") == latest["rows"][p].get("hidden_media")
-            for p, row in data["rows"].items()
-        ),
-        "archive changed during audit, retry after writes stop",
-    )
     items.sort(key=lambda item: (item["risk"], item["path"], item["code"], item.get("episode") or 0))
     counts = Counter(item["code"] for item in items)
     decoding = Counter(check["deep"] for check in checks.values())
@@ -258,6 +240,38 @@ def run(settings, *, as_of=None, deep=()):
         checks=checks,
     )
     report["audit_id"] = digest(report)
+    return report
+
+
+def run(settings, *, as_of=None, deep=()):
+    """Audit all archived files, including unchanged ones. No database or provider updates."""
+    settings.check()
+    source = inventory.Source(settings.root, settings.host)
+    now = datetime.now(timezone.utc)
+    as_of = now.date() if as_of is None else as_of
+    require(type(as_of) is date, "expected an audit date")
+    out = settings.state / "audit"
+    for name in ("report.json", "repairs.json", "review.txt"):
+        path = out / name
+        require(not path.is_symlink() and (not path.exists() or path.is_file()), "unsafe audit output")
+    roots = tuple(TYPES)
+    data = inventory._scan(source, archive_roots=roots)
+    report = assess(settings, data, as_of, deep, now)
+    # Neither a new arrival nor an unreadable directory may produce a stale repair preview.
+    latest = inventory._scan(source, archive_roots=roots)
+    require(
+        data["fingerprint"] == latest["fingerprint"]
+        and data["rows"].keys() == latest["rows"].keys()
+        and all(
+            inventory.identity(row) == inventory.identity(latest["rows"][p])
+            and row.get("nfo") == latest["rows"][p].get("nfo")
+            and row.get("hidden") == latest["rows"][p].get("hidden")
+            and row.get("hidden_media") == latest["rows"][p].get("hidden_media")
+            for p, row in data["rows"].items()
+        ),
+        "archive changed during audit, retry after writes stop",
+    )
+    items = report["findings"]
     suggestions = [dict(item, advice=advice(item)) for item in items]
     repairs = dict(schema=1, audit_id=report["audit_id"], executable=False, suggestions=suggestions)
     out.mkdir(parents=True, mode=0o700, exist_ok=True)
