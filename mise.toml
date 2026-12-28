@@ -94,6 +94,10 @@ run = "python -m reelnester health"
 description = "Compare aligned picture samples or replay a saved diagnostic"
 run = "python -m reelnester picture"
 
+[tasks.clues]
+description = "Collect optional local clues for manual review or replay a saved report"
+run = "python -m reelnester clues"
+
 [tasks.remux]
 description = "Review tracks and export a separately verified MKV without re-encoding"
 run = "python -m reelnester remux"
