@@ -56,7 +56,8 @@ def _versions(rows, bundle, entries, decisions, discs, links):
         decisions = {p: d for p, d in decisions.items() if p not in incomplete}
     catalog = Catalog.from_records(bundle["catalog"])
     works, labels, conflicts = {}, {}, set()
-    for group in layout.groups(rows, decisions, catalog, best=quality, naming=naming):
+    rules = bundle.get("policy", {}).get("rules")
+    for group in layout.groups(rows, decisions, catalog, best=quality, naming=naming, rules=rules):
         sample = decisions[group.incoming[0]].media
         cuts = defaultdict(list)
         previous = set(group.incumbents)
@@ -178,6 +179,8 @@ def build(index, bundle, plan, review):
     rows, entries, facts = index["rows"], plan["entries"], bundle["facts"]
     signals = extract(rows, bundle["streams"], orders=facts.get("orders", ()))
     decisions = resolve(signals, facts)
+    for p in bundle.get("policy_holds", {}):
+        decisions.pop(p, None)
     active = {
         p
         for p, e in entries.items()

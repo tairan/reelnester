@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from .alignment import supported
+from .policy_rules import language_code
 
 POLICY = "best-v1"
 DUPLICATES = "_Review/Duplicates"
@@ -106,7 +107,68 @@ _METRICS = (
 )
 
 
-def choose(members, incumbents, probes, signals, alignments=()):
+def _language_rank(item, priorities):
+    tags = {language_code(track["language"]) for track in item["audio"]}
+    # An unknown track could improve any rank except the first.
+    if None in tags and priorities[0] not in tags:
+        return None
+    return next((i for i, code in enumerate(priorities) if code in tags), len(priorities))
+
+
+def _compatible(item):
+    depth, hdr = item.get("bit_depth"), item.get("hdr")
+    if (
+        item["codec"] != "h264"
+        or item["width"] > 1920
+        or item["height"] > 1080
+        or not any(t["codec"] == "aac" and t["channels"] == 2 for t in item["audio"])
+        or (_valid_depth(depth) and depth != 8)
+        or (hdr in _RANGES and hdr != "SDR")
+    ):
+        return False
+    if _valid_depth(depth) and hdr in _RANGES:
+        return True
+    return None
+
+
+def _preferred(items, rules, rows):
+    """Return all leaders, or no candidates if the preference cannot discriminate."""
+    preference = rules["preference"]
+    if preference == "original":
+        # Complete discs are handled as logical objects, never inferred from release tags.
+        return {}, "原盘优先，整盘另行核验，本组仅比较独立视频"
+    if preference == "language":
+        priorities = rules["languages"]
+        ranks = {p: _language_rank(item, priorities) for p, item in items.items()}
+        if None in ranks.values():
+            return {}, "正片音轨语言未知，可能影响排序"
+        best = min(ranks.values())
+        if best == len(priorities):
+            return {}, "正片音轨未命中偏好语言"
+        label = f"正片音轨语言 {priorities[best]} 优先（第 {best + 1} 顺位）"
+    elif preference == "space":
+        ranks = {}
+        for p in items:
+            row = rows.get(p) if rows is not None else None
+            if not isinstance(row, dict) or not _positive(row.get("size")):
+                return {}, "空间优先，快照字节数缺失或无效"
+            ranks[p] = row["size"]
+        best = min(ranks.values())
+        label = f"空间优先，快照最小文件 {best} 字节"
+    elif preference == "compatibility":
+        ranks = {p: _compatible(item) for p, item in items.items()}
+        if None in ranks.values():
+            return {}, "播放兼容性证据不足"
+        if not any(ranks.values()):
+            return {}, "无版本满足播放兼容性要求"
+        best = True
+        label = "播放兼容性优先（H.264、8 bit SDR、至多 1920×1080、AAC 双声道）"
+    else:
+        raise ValueError("unknown policy preference")
+    return {p: item for p, item in items.items() if ranks[p] == best}, label
+
+
+def choose(members, incumbents, probes, signals, alignments=(), *, rules=None, rows=None):
     """Duration is a gate, not a bonus. Never discard files based on this order."""
     measurements = {p: probes.get(p, {}) for p in members}
     for p, item in measurements.items():
@@ -122,7 +184,24 @@ def choose(members, incumbents, probes, signals, alignments=()):
         if len(pair) != 2 or not supported(*pair, probes, alignments):
             return Choice(None, "版本时长差异过大，需核对剪辑和完整性")
         reasons.append("三段音频偏移一致")
-    remaining = measurements
+    # Even an unambiguous preference must not promote a group rejected by best-v1.
+    baseline = _picture(measurements, incumbents, reasons.copy())
+    if rules is None or baseline.winner is None:
+        return baseline
+    if rules["preference"] == "picture":
+        return Choice(baseline.winner, "画质优先，" + baseline.reason)
+    leaders, label = _preferred(measurements, rules, rows)
+    if len(leaders) == 1:
+        return Choice(next(iter(leaders)), "、".join([*reasons, label]))
+    if leaders:
+        label += "并列"
+    choice = baseline
+    if leaders and len(leaders) < len(measurements):
+        choice = _picture(leaders, incumbents, reasons)
+    return Choice(choice.winner, label + "，回退画质排序，" + choice.reason)
+
+
+def _picture(remaining, incumbents, reasons):
     for name, metric, comparable in _METRICS:
         if comparable and not comparable(remaining.values()):
             continue

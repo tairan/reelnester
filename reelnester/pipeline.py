@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import alignment, content, inventory, layout, probe, repository, subtitles
+from . import alignment, content, inventory, layout, policy_rules, probe, repository, subtitles
 from .catalog import Catalog, check_references, existing, fingerprint, work_key
 from .config import Settings
 from .io import read, write, write_text
@@ -187,6 +187,10 @@ def calculate(index, bundle, *, postponed=None):
     catalog = Catalog.from_records(bundle["catalog"])
     quality = bundle.get("quality")
     require(quality is None or quality["policy"] == POLICY, "unknown version policy")
+    policy = bundle.get("policy")
+    if "policy" in bundle:
+        require(isinstance(policy, dict) and quality is not None, "policy requires version evidence")
+        policy_rules.validate(policy.get("rules"))
     plan, review = plan_library(
         index,
         signals,
@@ -203,6 +207,8 @@ def calculate(index, bundle, *, postponed=None):
         orders=bundle["facts"].get("orders", ()),
         choices=choices,
         batch_review=batch,
+        policy=policy,
+        policy_holds=bundle.get("policy_holds"),
     )
     reasons = {p: {str(k): v for k, v in d.rejected.items()} for p, d in decisions.items() if d.rejected}
     return Result(index, plan, review, reasons)
@@ -233,7 +239,7 @@ def retire_preflight(folder, next_plan=None):
             prior = None
         if isinstance(prior, dict) and (
             prior.get("plan_id") == next_plan["plan_id"]
-            or ("batch_review" not in prior and "batch_review" not in next_plan)
+            or not ({"batch_review", "policy"} & (prior.keys() | next_plan.keys()))
         ):
             return
     write(proof, dict(status="superseded", fingerprint=None))
@@ -274,7 +280,16 @@ def _replay(index, bundle, settings):
     if "identity_policy" not in bundle:
         # Older inputs still have to reproduce every decision and export exactly.
         del replay["identity_policy"]
-    for key in ("content", "quality", "review_hints", "subtitles", "batch_review", "probe_policy"):
+    for key in (
+        "content",
+        "quality",
+        "review_hints",
+        "subtitles",
+        "batch_review",
+        "probe_policy",
+        "policy",
+        "policy_holds",
+    ):
         if key in bundle:
             replay[key] = bundle[key]
     require(
@@ -304,11 +319,23 @@ def held_corrections(plan, bundle):
     }
 
 
+def _policy_holds(plan, rows):
+    """Only carry stationary disc competitors through a projection or verified baseline."""
+    return {
+        p: item["policy_hold"]
+        for p, item in plan["entries"].items()
+        if "policy_hold" in item
+        and item["status"] == "review"
+        and p == item["target"]
+        and rows.get(p, {}).get("change") == "pending"
+    }
+
+
 def _baseline_context(db, index):
     """Preserve decisions only when the file is still at its verified location."""
     plan = repository.baseline_plan(db, index["baseline_run"])
     if not plan:
-        return None, {}, {}
+        return None, {}, {}, {}
     _, bundle = repository.evidence(db, plan["scan_id"], plan["evidence_id"])
     rows = index["rows"]
     inherited = {
@@ -317,11 +344,11 @@ def _baseline_context(db, index):
         if path in rows and fingerprint(rows[path]) == ref["fingerprint"]
     }
     hints = prior_targets(plan, rows, bundle.get("review_hints", {}))
-    return _target_catalog(plan, bundle), inherited, hints
+    return _target_catalog(plan, bundle), inherited, hints, _policy_holds(plan, rows)
 
 
 def baseline_inputs(db, index):
-    catalog, inherited, _ = _baseline_context(db, index)
+    catalog, inherited, _, _ = _baseline_context(db, index)
     return catalog, inherited
 
 
@@ -355,6 +382,10 @@ def _projected(result, bundle, settings):
         naming=bundle.get("naming", ""),
     )
     hints = prior_targets(result.plan, after["rows"], bundle.get("review_hints", {}))
+    if "policy" in bundle:
+        projected["policy"] = bundle["policy"]
+    if holds := _policy_holds(result.plan, after["rows"]):
+        projected["policy_holds"] = holds
     if hints:
         projected["review_hints"] = hints
     if "subtitles" in bundle:
@@ -381,13 +412,62 @@ def _projected(result, bundle, settings):
     return calculate(after, projected, postponed=postponed), projected["queries"]
 
 
-def verify(db, settings: Settings, *, live=False):
-    folder = settings.state
+def projection_checks(result, bundle, settings):
+    """Use the same second-pass and review-retention checks for previews and policy trials."""
+    projected, follow_up = _projected(result, bundle, settings)
+    prior = {e["target"]: e.get("disc", {}).get("members") for e in result.review["items"].values()}
+    retained = {p: e.get("disc", {}).get("members") for p, e in projected.review["items"].items()}
+    return projected, dict(
+        projected_moves=projected.plan["stats"]["proposed_moves"],
+        projected_queries=len(follow_up),
+        projected_unavailable=sum(q["error"] is not None for q in follow_up),
+        review_retained=prior == retained,
+    )
+
+
+def published(db, folder):
     plan = read(folder / "plan.json")
     require(plan == repository.load_plan(db, plan["plan_id"]), "published plan differs from catalog")
     index = inventory.load(db, plan["scan_id"])
-    require(index == read(folder / "index.json"), "published index differs from catalog")
     _, bundle = repository.evidence(db, index["scan_id"], plan["evidence_id"])
+    return index, plan, bundle
+
+
+def publish_revision(db, settings, bundle, result, command):
+    """Verify the candidate before it can replace a preview or become the newest evidence."""
+    folder = settings.state
+    repeat = _replay(result.index, bundle, settings)
+    require(repeat == result, "offline replay differs from candidate")
+    projected, report = _assess(repeat, bundle, settings, live=True)
+    if not report["ok"]:
+        return report
+    write(folder / "verification.json", dict(ok=False, status="pending", command=command))
+    repository.freeze(db, bundle)
+    repository.save_plan(db, result.plan)
+    write(folder / "evidence.json", bundle)
+    export(folder, result, full=True)
+    require(
+        published(db, folder) == (result.index, result.plan, bundle),
+        "published revision differs from candidate",
+    )
+    _check_exports(folder, result.index, result.plan, bundle, repeat)
+    _record_verification(folder, repeat, projected, report)
+    return report
+
+
+def verify(db, settings: Settings, *, live=False, publish=True):
+    folder = settings.state
+    index, plan, bundle = published(db, folder)
+    repeat = _replay(index, bundle, settings)
+    _check_exports(folder, index, plan, bundle, repeat)
+    projected, report = _assess(repeat, bundle, settings, live=live)
+    if publish:
+        _record_verification(folder, repeat, projected, report)
+    return report
+
+
+def _check_exports(folder, index, plan, bundle, repeat):
+    require(index == read(folder / "index.json"), "published index differs from catalog")
     require(bundle == read(folder / "evidence.json"), "published evidence differs from catalog")
     require(_changes(plan) == read(folder / "changes.json"), "published changes differ from plan")
     if "selections" in plan or (folder / "selections.json").exists():
@@ -396,7 +476,6 @@ def verify(db, settings: Settings, *, live=False):
             "published selections differ from plan",
         )
     require(bundle["streams"] == read(folder / "streams.json"), "probe report differs from evidence")
-    repeat = _replay(index, bundle, settings)
     require(
         repeat.plan == plan and repeat.review == read(folder / "review.json"),
         "offline replay differs, use the original version or run all again",
@@ -406,28 +485,48 @@ def verify(db, settings: Settings, *, live=False):
         (folder / "review.html").read_text(encoding="utf-8") == render(repeat.plan, repeat.review),
         "HTML review differs from plan",
     )
-    projected, follow_up = _projected(repeat, bundle, settings)
-    changes = projected.plan["stats"]["proposed_moves"]
 
-    prior = {e["target"]: e.get("disc", {}).get("members") for e in repeat.review["items"].values()}
-    retained = {p: e.get("disc", {}).get("members") for p, e in projected.review["items"].items()}
+
+def _assess(repeat, bundle, settings, *, live):
+    projected, checks = projection_checks(repeat, bundle, settings)
     report = dict(
-        plan_id=plan["plan_id"],
+        plan_id=repeat.plan["plan_id"],
         replayed=True,
-        projected_moves=changes,
-        projected_queries=len(follow_up),
-        projected_unavailable=sum(q["error"] is not None for q in follow_up),
-        review_retained=prior == retained,
+        **checks,
         queries=len(bundle["queries"]),
         unavailable=sum(q["error"] is not None for q in bundle["queries"]),
         providers=dict(Counter(q["key"][0] for q in bundle["queries"])),
-        live=inventory.verify(index, settings.source) if live else None,
+        live=inventory.verify(repeat.index, settings.source) if live else None,
     )
-    report["ok"] = not changes and prior == retained and (not live or report["live"]["ok"])
+    report["ok"] = (
+        not report["projected_moves"]
+        and report["review_retained"]
+        and (not live or report["live"]["ok"])
+    )
+    return projected, report
+
+
+def _record_verification(folder, repeat, projected, report):
     export(folder / "repeat", repeat)
     export(folder / "projected", projected)
     write(folder / "verification.json", report)
-    return report
+
+
+def _preview_evidence(db, state, scan_id, requested):
+    """Do not reactivate an archived policy through the newest-evidence fallback."""
+    eid, bundle = repository.evidence(db, scan_id, requested)
+    if "policy" not in bundle:
+        return eid, bundle
+    active = {}
+    if (state / "plan.json").is_file():
+        _, active, _ = published(db, state)
+        if active["scan_id"] != scan_id:
+            active = {}
+    if requested:
+        require(active.get("policy") == bundle["policy"], "inactive policy, backtest and enable first")
+        return eid, bundle
+    selected = active.get("evidence_id", bundle["policy"]["base_evidence_id"])
+    return repository.evidence(db, scan_id, selected)
 
 
 def run(command, settings, *, online=False, live=False, scan_id=None, evidence_id=None):
@@ -462,6 +561,8 @@ def run(command, settings, *, online=False, live=False, scan_id=None, evidence_i
                 require(
                     index["root"] == settings.source.root, "configured root differs from selected scan"
                 )
+        if command == "dry-run":
+            eid, bundle = _preview_evidence(db, state, index["scan_id"], evidence_id)
         write(state / "index.json", index)
         output.update(
             scan_id=index["scan_id"], entries=len(index["rows"]), missing=len(index["missing"])
@@ -469,13 +570,15 @@ def run(command, settings, *, online=False, live=False, scan_id=None, evidence_i
         if command == "scan":
             return output
         if command in {"all", "fetch"}:
-            prior, inherited, hints = _baseline_context(db, index)
+            prior, inherited, hints, holds = _baseline_context(db, index)
             acquired, stats = collect(index, settings, online, prior=prior, inherited=inherited)
             if hints:
                 acquired["review_hints"] = hints
+            if holds:
+                acquired["policy_holds"] = holds
             evidence_id = repository.freeze(db, acquired)
             output["cache"] = stats
-        eid, bundle = repository.evidence(db, index["scan_id"], evidence_id)
+            eid, bundle = repository.evidence(db, index["scan_id"], evidence_id)
         output.update(
             evidence_id=eid, unavailable=sum(q["error"] is not None for q in bundle["queries"])
         )

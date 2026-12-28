@@ -8,6 +8,9 @@ from .layout import component, download_marker, unfinished_stem
 from .signals import VIDEO
 from .tree import path_key, reserved_path
 
+ROOT_MISMATCH = "已有作品目录不唯一或与整盘目标不符"
+ROOT_OCCUPIED = "整盘目标或上级目录已占用，无法独占作品目录"
+
 
 def target_root(work):
     return f"Movies/{component(work['name'])} ({work['year']})"
@@ -34,7 +37,7 @@ def _conflict(disc, rows, catalog, works, corrections):
             return "原盘成员有暂缓指令或人工校正与整盘不符"
     key = work_key("movie", work["id"])
     if key in catalog.roots and catalog.usable_root(key) != target_root(work):
-        return "已有作品目录不唯一或与整盘目标不符"
+        return ROOT_MISMATCH
     for other in (catalog.works.get(key), works.get(key)):
         if other and (
             other.get("kind") != "movie"
@@ -132,7 +135,7 @@ def place(groups, rows, entries, catalog, works, corrections):
             or owners[key] - {work_key("movie", work["id"])}
             or (existing[key] and (not same or existing[key] - {target, *paths}))
         ):
-            info["reason"] = "整盘目标或上级目录已占用，无法独占作品目录"
+            info["reason"] = ROOT_OCCUPIED
             continue
         if (
             any(entries[p]["status"] != "review" for p in group.members)

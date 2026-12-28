@@ -1,0 +1,7 @@
+# Copy this file to a private directory. Replace the sample TMDB work IDs.
+schema = 1
+version = "1.0"
+scope = ["tv/901", "movie/902"]
+preference = "language"
+languages = ["zho", "eng"]
+template = "inherit"

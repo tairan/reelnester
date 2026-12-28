@@ -59,6 +59,21 @@ class BatchReviewTests(unittest.TestCase):
         )
         return self.invoke("--decisions", self.decisions, expected=expected)
 
+    def test_change_at_final_revision_check_refreshes_from_last_active_plan(self):
+        publish = pipeline.publish_revision
+
+        def change(*args):
+            (self.media / SUB).write_text("changed during batch review")
+            return publish(*args)
+
+        with patch.object(pipeline, "publish_revision", side_effect=change):
+            report = self.choose({TV: "confirm", MOVIE: "hold"}, expected=1)
+        self.assertTrue(report["invalidated"])
+        self.assertEqual(report["live_changes"]["changed"], [SUB])
+        self.assertEqual(report["previous_plan_id"], self.plan["plan_id"])
+        self.assertEqual(report["plan_id"], read(self.state / "plan.json")["plan_id"])
+        self.assertEqual((report["confirmed"], report["held"]), (0, 0))
+
     def test_changed_attachment_with_same_size_and_mtime_invalidates_the_whole_batch(self):
         self.invoke()
         previous = execution.run("preflight", self.settings)

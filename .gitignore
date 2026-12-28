@@ -59,6 +59,9 @@ credentials.*
 /corrections.json
 /overrides.json
 /local.json
+/rules.toml
+/truth.json
+/policy.toml
 
 # Private state, media, caches and execution journals
 /work/

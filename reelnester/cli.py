@@ -100,6 +100,17 @@ def parser():
     batch.add_argument("--config", required=True, type=Path)
     batch.add_argument("--decisions", type=Path, help="update the preview with exported group decisions")
     batch.add_argument("--allow-ssh", action="store_true", help="allow a read-only remote inventory")
+    policy = commands.add_parser("policy", help="backtest or activate a policy on the current preview")
+    policy.add_argument("--config", type=Path, required=True)
+    strategy = policy.add_mutually_exclusive_group(required=True)
+    strategy.add_argument("--rules", type=Path, help="versioned preferences and work scope in TOML")
+    strategy.add_argument("--revert", metavar="PLAN_ID", help="restore the preview before activation")
+    policy.add_argument("--history", action="append", default=[], metavar="PLAN_ID")
+    policy.add_argument("--truth", type=Path, help="independent labels keyed by plan and source")
+    policy.add_argument("--enable", metavar="FINGERPRINT", help="activate this exact successful trial")
+    policy.add_argument(
+        "--allow-ssh", action="store_true", help="allow read-only source checks over SSH"
+    )
     idx = commands.add_parser("index", help="reconcile a local filesystem index without media changes")
     idx.add_argument("--config", type=Path, required=True)
     idx.add_argument("--rebuild", action="store_true", help="recompute every record and NFO")
@@ -156,6 +167,10 @@ def main(argv=None):
             from . import batch_review
 
             result = batch_review.command(configure(args.pop("config")), **args)
+        elif command == "policy":
+            from . import policy
+
+            result = policy.command(configure(args.pop("config")), **args)
         elif command == "index":
             from . import index
 

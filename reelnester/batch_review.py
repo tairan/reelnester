@@ -3,8 +3,8 @@
 import json
 import re
 
-from . import batch_decisions, batch_groups, batch_report, execution, inventory, pipeline, repository
-from .io import check_database, read, write, write_text
+from . import batch_decisions, batch_groups, batch_report, execution, pipeline, repository
+from .io import check_database, write_text
 from .tree import require
 
 
@@ -29,14 +29,6 @@ def _read_actions(settings, path):
     )
     batch_decisions.validate_actions(request["actions"])
     return request
-
-
-def _published(db, folder):
-    plan = read(folder / "plan.json")
-    require(plan == repository.load_plan(db, plan["plan_id"]), "published plan differs from catalog")
-    index = inventory.load(db, plan["scan_id"])
-    _, bundle = repository.evidence(db, index["scan_id"], plan["evidence_id"])
-    return index, plan, bundle
 
 
 def _base(index, bundle):
@@ -70,7 +62,7 @@ def _refresh(settings, previous, reason, live):
     pipeline.retire_preflight(folder)
     result = pipeline.run("all", settings)
     with repository.catalog_db(folder / "catalog.sqlite") as db:
-        index, plan, bundle = _published(db, folder)
+        index, plan, bundle = pipeline.published(db, folder)
     require(result["plan_id"] == plan["plan_id"], "preview changed while refreshing")
     _, _, groups = _base(index, bundle)
     report = _report(folder, plan, groups, result["verification"])
@@ -101,13 +93,7 @@ def _replan(db, settings, original, base, actions):
             actions=actions,
         )
     result = pipeline.calculate(base.index, bundle)
-    folder = settings.state
-    write(folder / "verification.json", dict(ok=False, status="pending", command="batch-review"))
-    repository.freeze(db, bundle)
-    repository.save_plan(db, result.plan)
-    write(folder / "evidence.json", bundle)
-    pipeline.export(folder, result, full=True)
-    return result.plan, pipeline.verify(db, settings, live=True)
+    return result.plan, pipeline.publish_revision(db, settings, bundle, result, "batch-review")
 
 
 def command(settings, *, decisions=None, allow_ssh=False):
@@ -119,7 +105,7 @@ def command(settings, *, decisions=None, allow_ssh=False):
     check_database(db_path, "catalog")
     require(db_path.is_file(), "missing preview, run all first")
     with repository.catalog_db(db_path) as db:
-        index, plan, bundle = _published(db, folder)
+        index, plan, bundle = pipeline.published(db, folder)
         if request is not None:
             require(request["plan_id"] == plan["plan_id"], "stale decision file, reopen batch review")
         verification = pipeline.verify(db, settings, live=True)
@@ -138,7 +124,9 @@ def command(settings, *, decisions=None, allow_ssh=False):
                 actions = request["actions"]
                 batch_decisions.expand(groups, actions)
                 if actions != plan.get("batch_review", {}).get("actions", {}):
-                    plan, verification = _replan(db, settings, original, base, actions)
+                    candidate, verification = _replan(db, settings, original, base, actions)
+                    if verification["ok"]:
+                        plan = candidate
             if verification["live"]["ok"]:
                 return _report(folder, plan, groups, verification)
             live = verification["live"]

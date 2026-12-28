@@ -9,6 +9,7 @@ from pathlib import PurePosixPath as Path
 from .catalog import work_key
 from .companions import _IMAGES, _SUBS, _names, subtitle_folder
 from .naming import TAGS, work_label
+from .policy_rules import applies, naming_for
 from .quality import DUPLICATES, choose, summary
 from .signals import TYPES, VIDEO, code, disc_members
 from .signals import download_marker as download_marker
@@ -71,7 +72,7 @@ def _default_root(media, paths, naming):
     return root + " " + TAGS[naming] % media["id"] if naming else root
 
 
-def _select_roots(rows, catalog, decisions, naming):
+def _select_roots(rows, catalog, decisions, naming, rules=None):
     by_work = defaultdict(list)
     for p, d in decisions.items():
         if d.media:
@@ -89,7 +90,7 @@ def _select_roots(rows, catalog, decisions, naming):
         root = (
             catalog.usable_root(key)
             if key in catalog.roots
-            else _default_root(decisions[paths[0]].media, paths, naming)
+            else _default_root(decisions[paths[0]].media, paths, naming_for(naming, rules, key))
         )
         if root:
             _, tagged = work_label(Path(root).name)
@@ -322,12 +323,12 @@ def incomplete_members(rows, *, subtitles_only=False):
     return held
 
 
-def groups(rows, decisions, catalog, *, best, compare_cuts=False, naming=""):
+def groups(rows, decisions, catalog, *, best, compare_cuts=False, naming="", rules=None):
     """Keep editions separate for selection. Only advisory comparison may span cuts."""
     incomplete = incomplete_members(rows) if best else set()
     if incomplete:
         decisions = {p: d for p, d in decisions.items() if p not in incomplete}
-    roots = _select_roots(rows, catalog, decisions, naming)
+    roots = _select_roots(rows, catalog, decisions, naming, rules)
     reserved = _occupied(rows, roots, decisions)
     discs = disc_members(rows)
     pending = defaultdict(list)
@@ -336,6 +337,7 @@ def groups(rows, decisions, catalog, *, best, compare_cuts=False, naming=""):
             pending[_slot(d.media), edition(p, d.media) if best and not compare_cuts else ""].append(p)
     for (slot, cut), paths in pending.items():
         key, season, number = slot
+        preset = naming_for(naming, rules, key)
         root = roots.get(key)
         blocked = not root or bool(reserved[key, "unknown", None])
         previous = []
@@ -348,11 +350,11 @@ def groups(rows, decisions, catalog, *, best, compare_cuts=False, naming=""):
                     or p in decisions
                     or p in discs
                     or p in incomplete
-                    or not canonical_incumbent(p, root, season, number, naming=naming)
+                    or not canonical_incumbent(p, root, season, number, naming=preset)
                 ):
                     blocked = True
                     continue
-                if not compare_cuts and archived_edition(p, naming) != cut:
+                if not compare_cuts and archived_edition(p, preset) != cut:
                     continue
             previous.append(p)
         yield Group(root, slot, cut, tuple(paths), tuple(sorted(previous)), blocked)
@@ -470,7 +472,9 @@ def _select(group, rows, signals, decisions, quality, proposals, selections, res
     """Do not publish any part of an unresolved comparison."""
     probes = quality["probes"]
     checks = quality.get("alignments", ()) if group.slot[1] is not None else ()
-    choice = choose(group.members, group.incumbents, probes, signals, checks)
+    rules = quality.get("rules")
+    options = dict(rules=rules, rows=rows) if applies(rules, group.slot[0]) else {}
+    choice = choose(group.members, group.incumbents, probes, signals, checks, **options)
     winner = choice.winner
     if not winner:
         return choice.reason
@@ -519,23 +523,25 @@ def videos(rows, signals, decisions, catalog, *, quality=None, naming=""):
     proposals = {}
     selections = {}
     reserved = _reserved_tags(rows) if quality is not None else set()
-    for group in groups(rows, decisions, catalog, best=quality is not None, naming=naming):
+    rules = (quality or {}).get("rules")
+    for group in groups(rows, decisions, catalog, best=quality is not None, naming=naming, rules=rules):
+        preset = naming_for(naming, rules, group.slot[0])
         if group.blocked:
             held.update(dict.fromkeys(group.incoming, "归档目录归属不唯一或含无法排除的既有版本"))
             continue
         if len(group.members) > 1:
             if quality is not None:
                 reason = _select(
-                    group, rows, signals, decisions, quality, proposals, selections, reserved, naming
+                    group, rows, signals, decisions, quality, proposals, selections, reserved, preset
                 )
                 if reason:
                     held.update(dict.fromkeys(group.incoming, reason))
                 continue
             versions = [_resolution(signals[p]) for p in group.incoming]
-            versions.extend(_labelled_resolution(p, naming) for p in group.incumbents)
+            versions.extend(_labelled_resolution(p, preset) for p in group.incumbents)
             if not all(versions) or len(set(versions)) < len(versions):
                 held.update(dict.fromkeys(group.incoming, "同一作品或集号存在无法区分的版本"))
                 continue
         for p in group.incoming:
-            proposals[p] = _proposal(p, signals[p], decisions[p], group.root, group.incumbents, naming)
+            proposals[p] = _proposal(p, signals[p], decisions[p], group.root, group.incumbents, preset)
     return proposals, held, selections
