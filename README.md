@@ -2,7 +2,7 @@
 
 把本地或 NAS 上的电影、剧集和附件整理到可复核的目录中。ReelNester 先记录整棵目录树，再核实作品和季集、比较同版本质量、分配路径。**预览不改动媒体。手动移动需要预检指纹，[自动收件](docs/arrivals.md)需要同时启用策略和指定 `--run`。**
 
-[English quick start](docs/quickstart.md) · [使用指南](docs/usage.md) · [执行与恢复](docs/execution.md) · [模块设计](docs/architecture.md) · [贡献指南](CONTRIBUTING.md)
+[English quick start](docs/quickstart.md) · [使用指南](docs/usage.md) · [执行与恢复](docs/execution.md) · [路线图验收](docs/roadmap.md) · [模块设计](docs/architecture.md) · [贡献指南](CONTRIBUTING.md)
 
 ## 离线试用
 
