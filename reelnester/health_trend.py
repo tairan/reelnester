@@ -22,7 +22,7 @@ _STATES = ("new", "fixed", "first_seen", "persistent", "unverified")
 
 
 def _stamp(file):
-    return file["inode"], file["size"], file["mtime"]
+    return file["device"], file["inode"], file["size"], file["mtime"]
 
 
 def _slot(identity):
@@ -60,6 +60,9 @@ class _Evidence:
 
     def counterpart(self, issue, other):
         """Follow damage on the physical file before considering a replacement at its old path."""
+        if issue["code"] == "duplicate":
+            remaining = self.survivor(issue, other)
+            return remaining and remaining["paths"][0]
         path = issue["path"]
         first = self.files.get(path)
         found = first and other.by_identity.get(_stamp(first))
@@ -111,6 +114,28 @@ class _Evidence:
             return False
         return not require_decode or any(check["deep"] == "decoded" for check in checks)
 
+    def isolated(self, file):
+        return (
+            file["zones"] == ["quarantine"]
+            and not file["external_links"]
+            and self.uncleared.isdisjoint(file["paths"])
+        )
+
+    def survivor(self, issue, other):
+        """Find one remaining physical copy using complete duplicate coverage."""
+        if other.report["storage"]["summary"]["hash_status"] != "complete":
+            return
+        matches = other.by_hash.get(issue["sha256"], ())
+        if matches:
+            return matches[0] if len(matches) == 1 else None
+        # Singleton sizes need no new full read. Require the previously hashed
+        # file itself to remain unchanged, including ctime, in the tested set.
+        for member in issue["paths"]:
+            f = self.files[member]
+            match = other.by_identity.get(_stamp(f))
+            if match and match["hash_status"] == "unique_size" and match["ctime"] == f["ctime"]:
+                return match
+
     def positive(self, issue, other):
         """Was this particular condition actually checked and absent on the other side?"""
         code, path = issue["code"], issue["path"]
@@ -119,28 +144,20 @@ class _Evidence:
                 other.healthy(other.files[p], False) for p in other.episodes.get(_episode(issue), ())
             )
         if code == "duplicate":
-            if other.report["storage"]["summary"]["hash_status"] != "complete":
+            remaining = self.survivor(issue, other)
+            if not remaining:
                 return False
+            if remaining["zones"] == ["quarantine"]:
+                return (
+                    self.report["storage"]["summary"]["hash_status"] == "complete"
+                    and other.isolated(remaining)
+                    and all(self.isolated(f) for f in self.by_hash[issue["sha256"]])
+                )
             require_decode = any(
                 self.report["checks"].get(p, {}).get("deep") == "failed" or p in self.decode_due
                 for p in issue["paths"]
             )
-            matches = other.by_hash.get(issue["sha256"], ())
-            if matches:
-                return len(matches) == 1 and other.healthy(matches[0], require_decode)
-            # Singleton sizes need no new full read. Require the previously hashed
-            # file itself to remain unchanged, including ctime, in the tested set.
-            for member in issue["paths"]:
-                f = self.files[member]
-                match = other.by_identity.get(_stamp(f))
-                if (
-                    match
-                    and match["hash_status"] == "unique_size"
-                    and match["ctime"] == f["ctime"]
-                    and other.healthy(match, require_decode)
-                ):
-                    return True
-            return False
+            return other.healthy(remaining, require_decode)
         peer = self.counterpart(issue, other)
         if not peer:
             return False
@@ -189,7 +206,9 @@ class _Evidence:
             )
             return f"分集 ID {issue['episode_id']} 已核实，文件头、尺寸和时长有效 · {restored}"
         if code == "duplicate":
-            return "本次完整核查仅余一个独立文件，已核对保留内容和可读性"
+            if self.files[peer]["zones"] == ["quarantine"]:
+                return f"隔离区仅余一份相同内容，重复已消除，可播放性未测 · {peer}"
+            return f"本次完整核查仅余一个独立文件，已核对保留内容和可读性 · {peer}"
         if code in _IDENTITY:
             return f"已核实归属 {self.items[peer]['work']} · {peer}"
         if code == "residual_directory":

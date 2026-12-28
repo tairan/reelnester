@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from reelnester import cli, health, pipeline
+from reelnester import cli, filematch, health, pipeline
 from reelnester.config import Settings
 from reelnester.io import read, write
 from reelnester.providers import cache_name
@@ -411,6 +411,84 @@ class HealthTests(unittest.TestCase):
         current = self.scan(hash_duplicates=True)
         self.assertCountEqual(codes(current, "unverified"), ["decode_error", "duplicate"])
         self.assertFalse(codes(current, "fixed"))
+
+    def test_quarantine_only_duplicate_is_a_storage_check_not_a_playback_check(self):
+        self.add("_Review/Duplicates/a.mkv")
+        for same_size in (False, True):
+            with self.subTest(rehashed=same_size):
+                copy = self.add("_Review/Duplicates/b.mkv")
+                if same_size:
+                    self.add("_Review/Duplicates/c.mkv", b"another")
+                before = self.scan(hash_duplicates=True)
+                self.assertEqual(before["summary"]["duplicates"], 1)
+                copy.unlink()
+                current = self.scan(hash_duplicates=True)
+                self.assertFalse(current["checks"])
+                self.assertEqual(current["summary"]["duplicates"], 0)
+                self.assertEqual(codes(current, "fixed"), ["duplicate"])
+                self.assertIn("可播放性未测", current["trend"]["fixed"][0]["reason"])
+
+    def test_quarantine_must_be_exclusive_and_both_hash_scans_complete(self):
+        kept = self.add("_Review/Duplicates/a.mkv")
+        copy = self.add("_Review/Duplicates/b.mkv")
+        external = self.base / "outside"
+        external.hardlink_to(kept)
+        self.scan(hash_duplicates=True)
+        copy.unlink()
+        self.assertIn("duplicate", codes(self.scan(hash_duplicates=True), "unverified"))
+        external.unlink()
+        copy = self.add("_Review/Duplicates/b.mkv")
+        self.add("_Review/Duplicates/c.mkv", b"another")
+        original = filematch._digest
+
+        def incomplete(path, key):
+            return {"state": "unreadable"} if path.name == "c.mkv" else original(path, key)
+
+        with patch.object(filematch, "_digest", side_effect=incomplete):
+            partial = self.scan(hash_duplicates=True)
+        self.assertEqual(partial["storage"]["summary"]["hash_status"], "incomplete")
+        self.assertNotIn("duplicate", codes(partial, "new"))
+        copy.unlink()
+        self.assertIn("duplicate", codes(self.scan(hash_duplicates=True), "unverified"))
+
+    def test_unchecked_quarantine_copy_cannot_stand_in_for_a_lost_archive_original(self):
+        self.add(EP, b"independent")
+        original = self.add(FILM)
+        self.add("_Review/Duplicates/a.mkv")
+        self.scan(hash_duplicates=True)
+        original.unlink()
+        current = self.scan(hash_duplicates=True)
+        self.assertIn("duplicate", codes(current, "unverified"))
+        self.assertNotIn("duplicate", codes(current, "fixed"))
+
+    def test_quarantine_requires_complete_hash_coverage_and_an_unchanged_survivor(self):
+        self.add(EP, b"independent")
+        kept = self.add("_Review/Duplicates/a.mkv")
+        for fail in ("skipped", "changed", "missing"):
+            with self.subTest(fail=fail):
+                copy = self.add("_Review/Duplicates/b.mkv", kept.read_bytes())
+                self.scan(hash_duplicates=True)
+                copy.unlink()
+                if fail == "changed":
+                    kept.write_bytes(b"modified")
+                if fail == "missing":
+                    kept.unlink()
+                current = self.scan(hash_duplicates=fail != "skipped")
+                self.assertIn("duplicate", codes(current, "unverified"))
+                self.assertNotIn("duplicate", codes(current, "fixed"))
+
+    def test_quarantining_a_damaged_original_never_removes_the_decode_requirement(self):
+        self.add(EP, b"independent")
+        original = self.add(FILM)
+        with patch("reelnester.audit_media._decode", return_value=("decode_error", "frame")):
+            self.scan(deep=[FILM], hash_duplicates=True)
+        copy = self.add("_Review/Duplicates/copy.mkv")
+        original.rename(copy.parent / "original.mkv")
+        self.scan(hash_duplicates=True)
+        copy.unlink()
+        report = self.scan(hash_duplicates=True)
+        self.assertCountEqual(codes(report, "unverified"), ["duplicate", "decode_error"])
+        self.assertFalse(codes(report, "fixed"))
 
     def test_matching_resolution_does_not_close_an_identity_check_or_hide_new_uncertainty(self):
         path = FILM[:-4] + " [1080p].mkv"
