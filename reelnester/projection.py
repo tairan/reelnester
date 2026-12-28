@@ -141,7 +141,10 @@ def _disc_dirs(rows, entries, copies):
     expected = {}
     anchors = {}
     destinations = {}
+    claimed = set()
     for disc in discover(rows):
+        require(claimed.isdisjoint(disc.members), "overlapping disc membership")
+        claimed.update(disc.members)
         active = {p for p in disc.members if rows[p]["kind"] == "file" and eligible(p, rows[p])}
         anchor = disc.anchor
         if not active:

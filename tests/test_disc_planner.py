@@ -136,6 +136,41 @@ class DiscPlanning(unittest.TestCase):
                     row["change"] = change
                 self.held(plan(ix))
 
+    def test_explicit_image_trailer_is_not_a_generic_extra_of_another_movie(self):
+        for name in ("Anchor", "Beacon"):
+            for marker in (None, "", ".partial"):
+                with self.subTest(name=name, marker=marker):
+                    main = ROOT + "/Aurora (2020)"
+                    other = f"{ROOT}/{name} (2020)"
+                    trailer = other + "-trailer"
+                    extras = [trailer + ".mp4"]
+                    if marker is not None:
+                        extras.extend([trailer + ".nfo", trailer + ".en.srt"])
+                    if marker:
+                        extras.append(trailer + ".mp4" + marker)
+                    ix = snapshot(main + ".iso", main + ".nfo", other + ".iso", other + ".nfo", *extras)
+                    ix["rows"][main + ".nfo"]["nfo"] = NFO.copy()
+                    for path in (other, trailer) if marker is not None else (other,):
+                        ix["rows"][path + ".nfo"]["nfo"] = dict(NFO, title=name, tmdb=112)
+                    output, review = plan(ix)
+                    entries = output["entries"]
+                    self.assertTrue(
+                        set(entries[main + ".iso"]["disc"]["members"]).isdisjoint(
+                            entries[other + ".iso"]["disc"]["members"]
+                        )
+                    )
+                    self.assertEqual(entries[main + ".iso"]["status"], "move")
+                    self.assertEqual(len(review["items"]), int(bool(marker)))
+                    for src in extras:
+                        self.assertEqual(entries[src]["disc_anchor"], other + ".iso")
+                        self.assertEqual(
+                            entries[src]["target"],
+                            src if marker else f"Movies/{name} (2020)/{src.rsplit('/', 1)[-1]}",
+                        )
+                    again, after = plan(project(ix, output))
+                    self.assertEqual(again["stats"]["proposed_moves"], 0)
+                    self.assertEqual(set(after["items"]), set(review["items"]))
+
     def test_candidate_volume_with_a_loose_video_does_not_leave_its_set(self):
         other = ROOT + "/Disc 2/Aurora.2020.mkv"
         sub = ROOT + "/Disc 2/Aurora.2020.en.srt"

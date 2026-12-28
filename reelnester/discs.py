@@ -362,6 +362,24 @@ def _groups_at(rows, root, paths, volumes, images):
     if volumes and dedicated:
         owners.add(label)
     linked, held, guarded = subtitles(rows, root, subfolders[""], owners, videos)
+    sets = defaultdict(list)
+    sidecars = defaultdict(set)
+    for p in sorted(images):
+        stem = path_key(Path(p).stem)
+        number = _IMAGE_NUMBER.fullmatch(stem)
+        key = number[1] if number else stem
+        sets[key].append(p)
+        sidecars[key].update(named[stem])
+        sidecars[key].update(bonus_files[title_key(stem)])
+        sidecars[key].update(linked[stem])
+        if stem in held:
+            held.add(key)
+    claims = Counter(p for paths in sidecars.values() for p in paths)
+    guarded.update(p for p, count in claims.items() if count > 1)
+    contested = {p for stem in videos for p in named[stem]}
+    # An explicit image attachment cannot also be a generic extra of the parent
+    # movie. Disputed names stay outside every group and are held in place.
+    extras.difference_update(claims)
     if volumes:
         for volume, contents in subfolders.items():
             if not volume:
@@ -389,21 +407,6 @@ def _groups_at(rows, root, paths, volumes, images):
             guarded=guarded,
             mixed=bool(images or videos or mixed_set or not dedicated),
         )
-    sets = defaultdict(list)
-    sidecars = defaultdict(set)
-    for p in sorted(images):
-        stem = path_key(Path(p).stem)
-        number = _IMAGE_NUMBER.fullmatch(stem)
-        key = number[1] if number else stem
-        sets[key].append(p)
-        sidecars[key].update(named[stem])
-        sidecars[key].update(bonus_files[title_key(stem)])
-        sidecars[key].update(linked[stem])
-        if stem in held:
-            held.add(key)
-    claims = Counter(p for paths in sidecars.values() for p in paths)
-    guarded.update(p for p, count in claims.items() if count > 1)
-    contested = {p for stem in videos for p in named[stem]}
     for key, family in sets.items():
         companions = {p for p in sidecars[key] if claims[p] == 1 and p not in tree}
         files = set(family) | companions
