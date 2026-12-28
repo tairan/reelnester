@@ -1,0 +1,262 @@
+"""Exercise read-only audit boundaries independent of technical metadata availability."""
+
+import io
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from reelnester import audit, execution, inventory, pipeline
+from reelnester.cli import main
+from reelnester.config import Settings
+from reelnester.demo import prepare
+from reelnester.io import read
+from tests.audit_acceptance import AS_OF, FIRST, SECOND, SHOW, _seed
+
+
+class ArchiveAudit(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, HOME=str(self.base)))
+        self.enterContext(patch("reelnester.providers.Store._credential", side_effect=AssertionError))
+        self.enterContext(patch("reelnester.providers.Store._json", side_effect=AssertionError))
+        self.state = self.base / "state"
+        self.root = self.base / "media"
+        self.root.mkdir()
+        self.settings = Settings(state=self.state, root=str(self.root))
+        self.out = self.state / "audit"
+
+    def add(self, p, content=b""):
+        path = self.root / p
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    def cli(self, *args, code=0):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            observed = main(["audit", "--state", str(self.state), "--root", str(self.root), *args])
+        self.assertEqual(observed, code, err.getvalue())
+        return json.loads(out.getvalue()) if code == 0 else err.getvalue()
+
+    def test_cli_scopes_reads_and_writes_and_rejects_non_videos(self):
+        for folder in ("_Incoming", "_Review", "Broken", "Movies/.private", "Movies/@eaDir"):
+            self.add(folder + "/hidden.mkv")
+            self.add(folder + "/movie.nfo", b"<movie />")
+        for name in ("BDMV/STREAM/00001.m2ts", "BDMV/index.bdmv", "movie.nfo"):
+            self.add("Movies/Disc/" + name)
+        (self.root / "Movies/Disc/BDMV/BACKUP").mkdir()
+        (self.root / "Movies/Empty/VIDEO_TS").mkdir(parents=True)
+        self.add("Movies/hidden/.keep")
+        self.add("Movies/system/.DS_Store")
+        self.add("Movies/Show/Extra.zh.srt")
+        video = "Movies/Show/Show.mp4"
+        self.add(video)
+        link = self.root / "Movies/side.mkv"
+        link.symlink_to(self.root / "_Incoming/hidden.mkv")
+        with patch("reelnester.inventory._metadata", wraps=inventory._metadata) as read_meta:
+            summary = self.cli("--as-of", "2026-01-02")
+        self.assertEqual(read_meta.call_count, 2)  # Only the in-scope movie NFO on each scan.
+        self.assertEqual(summary["videos"], 1)
+        self.assertEqual(summary["requested"], 0)
+        self.assertEqual(summary["as_of"], "2026-01-02")
+        self.assertNotIn(str(self.base), json.dumps(summary))
+        self.assertNotIn(video, json.dumps(summary))
+        self.assertEqual({p.name for p in self.state.iterdir()}, {"audit"})
+        report = read(self.out / "report.json")
+        self.assertEqual(set(report["checks"]), {video})
+        self.assertEqual(report["checks"][video]["deep"], "not_requested")
+        self.assertEqual(summary["audit_id"], report["audit_id"])
+        self.assertIn(report["audit_id"], (self.out / "review.txt").read_text())
+        self.assertEqual(
+            {
+                (i["code"], i["path"])
+                for i in report["findings"]
+                if i["code"] in ("special_file", "orphan_attachment", "residual_directory")
+            },
+            {
+                ("special_file", "Movies/side.mkv"),
+                ("orphan_attachment", "Movies/Show/Extra.zh.srt"),
+                ("residual_directory", "Movies/system"),
+            },
+        )
+        for bad in (
+            str(self.root / video),
+            "Movies/../" + video,
+            "Movies/Show",
+            "_Incoming/hidden.mkv",
+            "Movies/side.mkv",
+            "Movies/Disc/BDMV/STREAM/00001.m2ts",
+            "Movies/Show/Extra.zh.srt",
+        ):
+            self.assertIn("--deep", self.cli("--deep", video, "--deep", bad, code=2))
+        for bad in ("20260101", "2026-W01-2", "2026-02-29"):
+            self.cli("--as-of", bad, code=2)
+        self.assertEqual(report, read(self.out / "report.json"))
+
+    def test_ambiguous_and_group_attachments_are_not_orphans(self):
+        folder = "TV Shows/Aurora (2020)/Season 01/"
+        for name in (
+            "Aurora.S01E01.mkv",
+            "Aurora.S01E01.mp4",
+            "Aurora.S01E01.unknown.srt",
+            "Aurora.S01E01.nfo",
+            "Subs/Aurora.S01E01.zh.idx",
+            "Subs/Aurora.S01E01.zh.sub",
+            "Subs/Aurora.S01E01.en.forced.ass",
+            "Subs/en.srt",
+            "Subs/Chinese/Aurora.S01E01.zh.srt",
+            "Subtitles/French/forced/Aurora.S01E01.fr.forced.ass",
+            "Subs/Chinese/Missing.zh.srt",
+            "poster.jpg",
+            "season.nfo",
+            "Subs/Missing.en.srt",
+            "Missing.nfo",
+        ):
+            self.add(folder + name)
+        self.add("TV Shows/Aurora (2020)/tvshow.nfo")
+        self.add("TV Shows/Aurora (2020)/season01-poster.png")
+        self.add("Movies/Vacant/poster.jpg")
+        findings = audit.run(self.settings)["findings"]
+        self.assertCountEqual(
+            [item["path"] for item in findings if item["code"] == "orphan_attachment"],
+            [
+                folder + "Subs/Missing.en.srt",
+                folder + "Subs/Chinese/Missing.zh.srt",
+                folder + "Missing.nfo",
+                "Movies/Vacant/poster.jpg",
+            ],
+        )
+
+    def test_an_unchecked_disc_is_not_an_empty_season(self):
+        _seed(self.state / "cache")
+        self.add(SHOW + "/tvshow.nfo", b"<tvshow><tmdbid>701</tmdbid></tvshow>")
+        (self.root / SECOND).mkdir()
+        for files in (
+            ("Opal Orchard (2020) - S01E01.iso",),
+            ("Disc 1/BDMV/index.bdmv", "Disc 1/BDMV/STREAM/00001.m2ts"),
+            ("VIDEO_TS/VIDEO_TS.IFO", "VIDEO_TS/VTS_01_1.VOB"),
+        ):
+            with self.subTest(files=files):
+                for p in files:
+                    self.add(FIRST + "/" + p)
+                report = audit.run(self.settings, as_of=AS_OF)
+                self.assertEqual(report["videos"], 0)
+                self.assertEqual(
+                    [
+                        (i["season"], i["episode"])
+                        for i in report["findings"]
+                        if i["code"] == "missing_episode"
+                    ],
+                    [(2, 1), (2, 2)],
+                )
+                self.assertEqual(report["counts"].get("season_unknown"), 1)
+                shutil.rmtree(self.root / FIRST)
+
+    def test_state_overlap_and_symlinked_reports_refused(self):
+        with self.assertRaisesRegex(ValueError, "outside media"):
+            audit.run(replace(self.settings, state=self.root / "state"))
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            audit.run(replace(self.settings, root=str(self.out)))
+        self.state.mkdir()
+        self.out.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "symbolic link"):
+            audit.run(self.settings)
+        self.out.unlink()
+        self.out.mkdir()
+        for name in ("report.json", "repairs.json", "review.txt"):
+            (self.out / name).symlink_to(self.root / "file")
+            with self.assertRaisesRegex(ValueError, "unsafe"):
+                audit.run(self.settings)
+            (self.out / name).unlink()
+        self.assertFalse(any(self.root.iterdir()))
+
+    def test_drift_does_not_replace_completed_audit(self):
+        self.add("Movies/Echo/Echo.mkv")
+        audit.run(self.settings)
+        previous = {p: p.read_bytes() for p in self.out.iterdir()}
+
+        def arrive(*args, **kwargs):
+            self.add("Movies/Echo/new.mkv")
+            return [], {}
+
+        with patch("reelnester.audit_media.inspect", side_effect=arrive):
+            with self.assertRaisesRegex(ValueError, "changed during audit"):
+                audit.run(self.settings)
+        self.assertEqual(previous, {p: p.read_bytes() for p in self.out.iterdir()})
+
+    def test_read_denied_on_nfo_only_is_explicit_and_does_not_relax_regular_scan(self):
+        self.add("Movies/Echo/movie.nfo", b"<movie/>")
+        with patch("builtins.open", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                inventory._scan(self.settings.source)
+            scan = inventory._scan(self.settings.source, archive_roots=("Movies",))
+        rows = scan["rows"]
+        self.assertEqual(rows["Movies/Echo/movie.nfo"]["nfo"], {"error": "unreadable"})
+        self.assertIn("unreadable", [i["code"] for i in audit._layout(rows, [], rows)])
+
+    def test_ssh_without_local_mirror_never_reports_healthy(self):
+        video = "Anime & Variety/Aurora/S01E01.mkv"
+        self.add(video, b"synthetic")
+        self.add("_Incoming/new.mkv")
+        settings = replace(self.settings, host="archive", journal="~/journal", archive=self.base / "old")
+        real = subprocess.run
+
+        def ssh(args, **kw):
+            self.assertEqual(args[0], "ssh")
+            self.assertNotIn(b"~/journal", kw["input"])
+            return real(["python3", "-B", "-"], **kw)
+
+        with patch("reelnester.inventory.subprocess.run", side_effect=ssh) as transport:
+            report = audit.run(settings, deep=[video])
+        self.assertEqual(transport.call_count, 2)
+        self.assertTrue(report["partial"])
+        self.assertEqual(report["videos"], 1)
+        self.assertEqual(report["checks"][video]["deep"], "unavailable")
+        self.assertIn("probe_unavailable", report["counts"])
+        self.assertIn("decode_unavailable", report["counts"])
+
+    def test_applied_baseline_is_read_only_scoped_and_retired_on_rollback(self):
+        config = prepare(self.state)
+        pipeline.run("all", config)
+        proof = execution.run("preflight", config)
+        receipt = execution.run("apply", config, fingerprint=proof["fingerprint"])
+        applied = replace(config, baseline_scan=receipt["baseline_scan"])
+
+        def original():
+            return {
+                p: (p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes())
+                for p in self.state.rglob("*")
+                if p.is_file() and self.out not in p.parents
+            }
+
+        before = original()
+        with patch("reelnester.audit_identity.inspect", wraps=audit.audit_identity.inspect) as check:
+            first = audit.run(applied)
+            prior = check.call_args.args[-1]
+        self.assertEqual(first["videos"], 2)
+        self.assertEqual({m["id"] for m in prior.values()}, {901, 902})
+        blocked = audit.run(applied, deep=[next(iter(prior))])
+        self.assertTrue(blocked["partial"])
+        self.assertEqual(blocked["decoding"], {"not_requested": 1, "unavailable": 1})
+        self.assertEqual(before, original())
+        with self.assertRaisesRegex(ValueError, "baseline source mismatch"):
+            audit.run(replace(applied, root=str(self.root)))
+        video = next(iter(prior))
+        path = Path(config.root) / video
+        old = path.stat()
+        path.write_bytes(b"replacement")
+        with patch("reelnester.audit_identity.inspect", wraps=audit.audit_identity.inspect) as check:
+            audit.run(applied)
+            self.assertEqual(set(check.call_args.args[-1]), prior.keys() - {video})
+        path.write_bytes(b"")
+        os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+        execution.run("rollback", config, run_id=receipt["run_id"])
+        with self.assertRaisesRegex(ValueError, "rolled back"):
+            audit.run(applied)

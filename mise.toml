@@ -62,6 +62,10 @@ run = "python -m reelnester all"
 description = "Check the saved preview and optionally re-read the library with --live"
 run = "python -m reelnester verify"
 
+[tasks.audit]
+description = "Audit existing archives and preview manual repairs offline"
+run = "python -m reelnester audit"
+
 [tasks.preflight]
 description = "Validate the live source and print the execution fingerprint"
 run = "python -m reelnester preflight"

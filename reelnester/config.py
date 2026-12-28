@@ -9,6 +9,7 @@ from .inventory import Source
 from .tree import norm, require
 
 _OUTPUTS = (
+    "audit",
     "projected",
     "repeat",
     "cache",

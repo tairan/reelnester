@@ -22,6 +22,7 @@ def parser():
         "--state", required=True, type=Path, help="new or empty output directory"
     )
     for name, description in (
+        ("audit", "audit archived files offline and preview manual repairs"),
         ("scan", "persist one read-only recursive inventory"),
         ("fetch", "freeze evidence for a saved inventory"),
         ("dry-run", "calculate an offline preview from frozen evidence"),
@@ -31,9 +32,18 @@ def parser():
         cmd = commands.add_parser(name, help=description, description=description)
         cmd.add_argument("--config", type=Path, help="TOML configuration file")
         cmd.add_argument("--state", help="local output folder outside the media tree")
-        if name in ("scan", "fetch", "all", "verify"):
+        if name in ("scan", "fetch", "all", "verify", "audit"):
             cmd.add_argument("--root", help="library root")
-        if name in ("scan", "all"):
+        if name == "audit":
+            cmd.add_argument("--as-of", metavar="YYYY-MM-DD", help="air date cutoff (default UTC today)")
+            cmd.add_argument(
+                "--deep",
+                action="append",
+                default=[],
+                metavar="RELATIVE_VIDEO",
+                help="also decode this exact archived video (repeat to select more)",
+            )
+        if name in ("scan", "all", "audit"):
             cmd.add_argument("--baseline-scan", help="explicit previous inventory ID")
         if name in ("fetch", "all"):
             cmd.add_argument("--orders", help="local JSON release orders by series and folder")
@@ -89,6 +99,11 @@ def main(argv=None):
     try:
         if command == "demo":
             result = run("all", prepare(args["state"]))
+        elif command == "audit":
+            from . import audit
+
+            options = {k: args.pop(k) for k in ("as_of", "deep")}
+            result = audit.command(configure(args.pop("config"), **args), **options)
         elif command in execution.ACTIONS:
             result = execution.run(command, configure(args.pop("config")), **args)
         else:

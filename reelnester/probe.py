@@ -12,6 +12,7 @@ from pathlib import Path
 from .io import read, write
 from .tree import digest
 
+FORMATS = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,asf,rm,flv"
 _LIGHT = "format=duration:stream=codec_type,width,height,codec_name:stream_disposition=attached_pic"
 _QUALITY = (
     "format=duration,bit_rate"
@@ -178,7 +179,7 @@ def _inspect(path, entries):
         "-protocol_whitelist",
         "file",
         "-format_whitelist",
-        "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,asf,rm,flv",
+        FORMATS,
         "-probesize",
         "262144",
         "-analyzeduration",
@@ -193,7 +194,7 @@ def _inspect(path, entries):
         args,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         check=True,
         timeout=16,
     )
