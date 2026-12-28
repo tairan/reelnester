@@ -51,8 +51,8 @@ def _same_episode(path, sig, work, titles, season, episodes):
         labels.update(group)
     if f"tv/{sig.nfo_id}" != work and not any(title_key(t) in titles for t in labels):
         return False
-    if sig.season == season and sig.episode in episodes:
-        return True
+    # Only fill missing sidecar fields. The resolver can otherwise pair
+    # a season from the NFO with an unrelated episode from the filename.
     nfo = sig.ep_nfo
     if season in _numbers(nfo, "season", sig.season) and episodes & _numbers(
         nfo, "episode", sig.episode
