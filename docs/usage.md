@@ -77,7 +77,7 @@ python3 -m reelnester all --config ./library.toml --online
 
 参考 [ssh.toml](../examples/ssh.toml)。`host` 是已有 SSH 主机别名，`root` 是远端绝对路径，`state` 始终在本机。应预先用可信的主机指纹建立非交互 SSH 连接，远端需有 Python 3.8 或更高版本，可执行 `python3 -B -`。预览可使用只读账号，实际移动需要相应目录和日志权限。远端无需安装 ReelNester。SSH 盘点和 `--live` 会访问远端，即使没有启用外部检索。
 
-如果同一目录另有本机挂载，可把 `probe_root` 设为挂载路径，并启用 `probe`。跨挂载使用相对路径、大小和 100 纳秒精度的时间比对，无法证明两个不同挂载一定指向相同内容。不要混用不同媒体库。没有本地挂载时关闭 `probe`、`best_version` 和 `compare_content`。
+如果同一目录另有本机挂载，可把 `probe_root` 设为挂载路径，并启用 `probe`。跨挂载使用相对路径、大小和 100 纳秒精度的时间比对，无法证明两个不同挂载一定指向相同内容。不要混用不同媒体库。没有本地挂载时关闭 `probe`、`best_version`、`compare_content` 和 [`check_subtitles`](subtitles.md)。
 
 ## 核对发行顺序
 

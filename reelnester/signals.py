@@ -18,6 +18,19 @@ PROTECTED = {"x-art", "books"}
 REVIEW_DIR = re.compile(r"_Review/NeedsIdentification(?:-\d+)?")
 
 
+_UNFINISHED = re.compile(r"(?i)[._ -](?:partial|incomplete|truncated|downloading|下载中|未完成)$")
+_DOWNLOAD_SUFFIXES = {".aria2", ".!qb", ".part", ".crdownload", ".xltd"}
+
+
+def download_marker(item):
+    """Recognize downloader sidecars and temporary extensions after a complete filename."""
+    return item.suffix.casefold() in _DOWNLOAD_SUFFIXES or bool(_UNFINISHED.fullmatch(item.suffix))
+
+
+def unfinished_stem(item):
+    return bool(_UNFINISHED.search(item.stem))
+
+
 def in_review(p):
     parts = p.split("/", 2)
     return len(parts) == 3 and bool(REVIEW_DIR.fullmatch("/".join(parts[:2])))

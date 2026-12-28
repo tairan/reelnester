@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath as Path
 
 from .catalog import title_key, work_titles
-from .companions import _ART, _IMAGES, _SUBDIRS, _SUBS, _names
+from .companions import _ART, _IMAGES, _PAIR, _SUBDIRS, _SUBS, _names
 from .disc_subtitles import LABEL, NUMBER, subtitles
 from .layout import download_marker
 from .signals import GENERIC, REVIEW_DIR, VIDEO, eligible
@@ -115,6 +115,15 @@ def _identity(rows, members, root, image, volumes, mixed):
         return None, "原盘含特殊节点或受保护路径"
     if any(rows[p].get("size", 0) <= 0 for p in members if members[p] in {"main", "structure"}):
         return None, "原盘含空文件或缺少大小记录"
+    pairs = defaultdict(list)
+    for p, role in members.items():
+        item = Path(p)
+        if role == "subtitle" and item.suffix.casefold() in _PAIR:
+            if not rows[p].get("size"):
+                return None, "原盘 IDX/SUB 字幕含空文件"
+            pairs[item.with_suffix("")].append(item.suffix.casefold())
+    if any(len(exts) != 2 or set(exts) != _PAIR for exts in pairs.values()):
+        return None, "原盘 IDX/SUB 字幕缺少唯一的同名配对文件"
     label = Path(image).stem if image else Path(root).name
     if mixed:
         return None, "同目录存在其他作品或疑似多盘，附件归属尚未确认，整组原位保留"

@@ -7,6 +7,8 @@ web = false
 # best_version = true
 # Optional read-only file and audio/video comparison. SSH requires probe_root.
 # compare_content = true
+# Inspect local subtitle tracks and hold proven mismatches. SSH requires probe_root.
+# check_subtitles = true
 
 # If the same files are also mounted locally, ffprobe can inspect them here.
 # probe_root = "/mnt/library"

@@ -58,6 +58,7 @@ mise run preview -- --config ./library.toml --online
 | [量化验收与故障演练](docs/benchmark.md) | `mise run benchmark` |
 | 分步准备清单 | `mise run scan`、`mise run fetch`、`mise run dry-run`、`mise run verify` |
 | [审计已有归档](docs/audit.md) | `mise run audit -- --config ./library.toml`，打开状态目录中的 `audit/review.txt` |
+| [核对字幕、预览偏移](docs/subtitles.md) | `mise run preview -- --config ./library.toml --check-subtitles` |
 | 一次完成预览 | `mise run preview`，对应 `reelnester all` |
 | 手动执行及恢复 | `mise run preflight`、`mise run apply`、`mise run status`、`mise run resume`、`mise run rollback` |
 | 源码、wheel 和校验和 | `mise run build` |

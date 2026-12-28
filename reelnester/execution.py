@@ -105,6 +105,10 @@ def _prepare(db, settings):
         "aliases or corrections changed, regenerate preview",
     )
     require(settings.best_version == ("quality" in bundle), "version policy changed, regenerate preview")
+    require(
+        settings.check_subtitles == ("subtitles" in bundle),
+        "subtitle policy changed, regenerate preview",
+    )
     return manifest(index, plan, report["live"]["device"])
 
 
