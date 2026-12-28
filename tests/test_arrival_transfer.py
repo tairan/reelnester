@@ -164,6 +164,28 @@ class Transfer(unittest.TestCase):
         self.assert_success("copy")
         self.run_job(save=lambda _: self.fail("repeated transfer"))
 
+    def test_linux_checks_inheritance_even_when_the_last_directory_already_exists(self):
+        self.target.chmod(0o2750)
+        gid = self.target.stat().st_gid
+        self.job["copy_read_gid"] = gid
+        parent = self.outputs[0].parent
+        parent.mkdir(parents=True)
+        parent.parent.chmod(0o2750)
+        parent.chmod(0o750)
+        with patch.object(transfer, "sys", platform="linux"), patch("os.getegid", return_value=gid + 1):
+            with self.assertRaisesRegex(ValueError, "setgid"):
+                transfer.preflight(self.job)
+            self.assertEqual(list(parent.iterdir()), [])
+            parent.chmod(0o2750)
+            self.assertEqual(transfer.preflight(self.job), "copy")
+            self.interrupt(lambda job: job["phase"] == "transferring")
+            parent.chmod(0o750)
+            with self.assertRaisesRegex(ValueError, "setgid"):
+                self.run_job()
+            self.assertEqual(list(parent.iterdir()), [])
+        self.run_job()
+        self.assert_success("copy")
+
     def test_shared_copy_excludes_duplicates(self):
         self.target.chmod(0o750)
         self.job["copy_read_gid"] = self.target.stat().st_gid

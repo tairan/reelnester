@@ -136,14 +136,16 @@ def _parent(job, item, key, *, create=False, preview=False):
         for index, part in enumerate(parts):
             aliases = [entry for entry in os.listdir(folder) if path_key(entry) == path_key(part)]
             require(not aliases or aliases == [part], "case or Unicode path conflict")
-            if index == len(parts) - 1:
-                yield folder, part
-                return
+            # Check the actual parent of every new object, including a file
+            # whose entire directory chain already existed at preflight.
             if not aliases and gid is not None and (preview or create) and sys.platform == "linux":
                 require(
                     gid == os.getegid() or os.fstat(folder).st_mode & stat.S_ISGID,
                     "use copy_read_gid as the primary group or setgid on the library directory",
                 )
+            if index == len(parts) - 1:
+                yield folder, part
+                return
             if not aliases and preview:
                 _writable(folder)
                 yield None, None
