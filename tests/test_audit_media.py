@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+import tracemalloc
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +14,16 @@ from unittest.mock import patch
 from reelnester import audit_media, probe
 
 INFO = dict(width=1920, height=800, seconds=60, codec="h264")
+
+
+def fake_decoder(program):
+    """Run an actual child and pipes, substituting only the FFmpeg executable."""
+    spawn = subprocess.Popen
+
+    def start(args, **kwargs):
+        return spawn([sys.executable, "-B", "-c", program], **kwargs)
+
+    return patch.object(subprocess, "Popen", side_effect=start)
 
 
 def record(path):
@@ -53,7 +65,7 @@ class AuditMedia(unittest.TestCase):
                 self.subTest(name=name, width=width),
                 patch.object(probe, "read_info", return_value=info),
             ):
-                with patch.object(subprocess, "run") as decode:
+                with patch.object(audit_media, "_run_decoder") as decode:
                     codes, check = self.inspect(name, native=False, expected={})
                 self.assertEqual(codes, expected)
                 self.assertEqual(check["headers"], info)
@@ -70,7 +82,10 @@ class AuditMedia(unittest.TestCase):
                 self.assertEqual(codes, expected)
 
     def test_missing_mirror_and_zero_bytes_are_distinct(self):
-        with patch.object(probe, "read_info") as read, patch.object(subprocess, "run") as decode:
+        with (
+            patch.object(probe, "read_info") as read,
+            patch.object(audit_media, "_run_decoder") as decode,
+        ):
             codes, _ = self.inspect(data=b"", expected={})
             self.assertEqual(codes, ["unreadable"])
             issues, checks = audit_media.inspect(
@@ -91,7 +106,7 @@ class AuditMedia(unittest.TestCase):
                 self.assertNotIn("private path", check["reason"])
             with (
                 patch.object(probe, "read_info", return_value=INFO),
-                patch.object(subprocess, "run", side_effect=error),
+                patch.object(subprocess, "Popen", side_effect=error),
             ):
                 codes, check = self.inspect(requested=True, expected={})
                 self.assertEqual(codes, ["decode_unavailable"])
@@ -116,7 +131,7 @@ class AuditMedia(unittest.TestCase):
 
         with (
             patch.object(probe, "read_info", side_effect=replace),
-            patch.object(subprocess, "run") as run,
+            patch.object(audit_media, "_run_decoder") as run,
         ):
             codes, check = self.inspect(requested=True, expected={})
             self.assertEqual(codes, ["changed"])
@@ -124,16 +139,12 @@ class AuditMedia(unittest.TestCase):
             run.assert_not_called()
 
     def test_replacement_during_decode_discards_both_measurements(self):
-        def replace(*args, **kwargs):
-            (self.root / "Movie.mkv").write_bytes(b"different fixture")
-            return subprocess.CompletedProcess(
-                [], 0, b"frame=100\nout_time_us=60000000\nprogress=end\n", b""
-            )
-
-        with (
-            patch.object(probe, "read_info", return_value=INFO),
-            patch.object(subprocess, "run", side_effect=replace),
-        ):
+        path = self.root / "Movie.mkv"
+        program = (
+            f"from pathlib import Path\nPath({str(path)!r}).write_bytes(b'different fixture')\n"
+            "print('frame=100\\nout_time_us=60000000\\nprogress=end')"
+        )
+        with patch.object(probe, "read_info", return_value=INFO), fake_decoder(program):
             codes, check = self.inspect(requested=True, expected={})
         self.assertEqual(codes, ["changed"])
         self.assertEqual(check["headers"], {})
@@ -143,9 +154,7 @@ class AuditMedia(unittest.TestCase):
         stdout = b"frame=82\nout_time_us=60000000\nprogress=continue\nprogress=end\n"
         with (
             patch.object(probe, "read_info", return_value=INFO),
-            patch.object(
-                subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout, b"")
-            ),
+            fake_decoder(f"import os; os.write(1, {stdout!r})"),
         ):
             codes, check = self.inspect(requested=True, expected={})
         self.assertEqual(codes, ["decode_unavailable"])
@@ -160,11 +169,12 @@ class AuditMedia(unittest.TestCase):
             (90, 60, b"private path: File ended prematurely", ["suspected_truncation"]),
         ):
             progress = f"frame={frames}\nout_time_us={seconds * 1_000_000}\nprogress=end\n"
-            result = subprocess.CompletedProcess([], 0, progress.encode(), stderr)
+            program = f"import os; os.write(1, {progress.encode()!r}); os.write(2, {stderr!r})"
             with (
                 self.subTest(frames=frames, stderr=stderr),
                 patch.object(probe, "read_info", return_value=INFO),
-                patch.object(subprocess, "run", return_value=result) as run,
+                fake_decoder(program) as launch,
+                patch.object(audit_media, "_run_decoder", wraps=audit_media._run_decoder) as run,
             ):
                 codes, check = self.inspect(requested=True, expected={})
                 self.assertEqual(codes, expected)
@@ -172,10 +182,87 @@ class AuditMedia(unittest.TestCase):
                 self.assertNotIn("private path", json.dumps(check))
                 cmd = run.call_args.args[0]
                 self.assertGreater(run.call_args.kwargs["timeout"], 0)
+                self.assertEqual(launch.call_args.args[0], cmd)
+                self.assertEqual(launch.call_args.kwargs["stdin"], subprocess.DEVNULL)
+                self.assertEqual(launch.call_args.kwargs["stdout"], subprocess.PIPE)
+                self.assertEqual(launch.call_args.kwargs["stderr"], subprocess.PIPE)
                 self.assertIn("-nostdin", cmd)
                 self.assertIn("-xerror", cmd)
                 self.assertEqual(cmd[cmd.index("-protocol_whitelist") + 1], "file")
                 self.assertEqual(cmd[-7:], ["-map", "0:V:0", "-map", "0:a?", "-f", "null", "-"])
+
+    def test_large_decoder_output_keeps_the_terminal_error_and_progress_in_bounded_memory(self):
+        program = r"""
+import os
+for _ in range(128):
+    os.write(1, b"x" * 65536)
+    os.write(2, b"y" * 65536)
+os.write(1, b"\nprogress=continue\nframe=47\nout_time_us=3916667\nprogress=end\n")
+os.write(2, b"File ended prematurely\n")
+"""
+        with patch.object(probe, "read_info", return_value=INFO), fake_decoder(program):
+            started = not tracemalloc.is_tracing()
+            if started:
+                tracemalloc.start()
+            try:
+                baseline = tracemalloc.get_traced_memory()[0]
+                tracemalloc.reset_peak()
+                codes, check = self.inspect(requested=True, expected={})
+                peak = tracemalloc.get_traced_memory()[1] - baseline
+            finally:
+                if started:
+                    tracemalloc.stop()
+        self.assertEqual(codes, ["suspected_truncation"])
+        self.assertEqual((check["frames"], check["decoded_seconds"]), (47, 3.917))
+        self.assertLess(peak, 4 * 1024 * 1024)
+        self.assertEqual(list(self.root.iterdir()), [self.root / "Movie.mkv"])
+
+    def test_a_diagnostic_in_the_middle_outranks_noise_and_a_later_short_read(self):
+        program = r"""
+import os
+os.write(2, b"x" * 1048576)
+os.write(2, b"no decoder found")
+os.write(2, b"y" * 1048576 + b"File ended prematurely")
+"""
+        with patch.object(probe, "read_info", return_value=INFO), fake_decoder(program):
+            codes, check = self.inspect(requested=True, expected={})
+        self.assertEqual(codes, ["decode_unavailable"])
+        self.assertEqual(check["deep"], "unavailable")
+
+    def test_split_error_phrases_and_file_names_are_distinguished(self):
+        video = Path("folder/File ended prematurely.mkv")
+        for text, expected in (
+            (os.fsencode(video) + b": slice CRC mismatch", "decode_error"),
+            (b"File ended prematurely", "suspected_truncation"),
+            (b"Unknown decoder", "decode_unavailable"),
+        ):
+            args = [sys.executable, "-B", "-c", f"import os; os.write(2, {text!r})"]
+            with self.subTest(text=text), patch.object(audit_media, "_BUFFER", 5):
+                code, _, errors = audit_media._run_decoder(args, video, timeout=5)
+                self.assertEqual(code, 0)
+                self.assertIn(expected, errors)
+                if expected == "decode_error":
+                    self.assertNotIn("suspected_truncation", errors)
+
+    def test_timeout_kills_and_reaps_the_process_even_after_both_pipes_close(self):
+        spawn = subprocess.Popen
+        children = []
+
+        def start(*args, **kwargs):
+            proc = spawn(*args, **kwargs)
+            children.append(proc)
+            return proc
+
+        for body in ("time.sleep(10)", "os.close(1); os.close(2); time.sleep(10)"):
+            args = [sys.executable, "-B", "-c", "import os,time\n" + body]
+            with self.subTest(body=body), patch.object(subprocess, "Popen", side_effect=start):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    audit_media._run_decoder(args, Path("video.mkv"), timeout=0.15)
+                proc = children[-1]
+                self.assertLess(proc.returncode, 0)
+                self.assertTrue(proc.stdout.closed and proc.stderr.closed)
+                with self.assertRaises(ChildProcessError):
+                    os.waitpid(proc.pid, os.WNOHANG)
 
     @unittest.skipUnless(shutil.which("ffprobe"), "requires local ffprobe")
     def test_denied_access_is_a_read_failure(self):

@@ -245,19 +245,25 @@ def inspect(rows, signals, store, as_of, prior, *, excluded=()):
     skipped = defaultdict(set)
     # A disc may contain the whole season. It occupies the scope even though its
     # files are deliberately absent from ordinary video and attachment checks.
-    discs = defaultdict(set)
+    unexamined = defaultdict(lambda: defaultdict(set))
     for path in excluded:
         parts = path.split("/")
         if len(parts) >= 3 and parts[0] != "Movies":
             root = "/".join(parts[:2])
-            discs[root].update(_folders(parts[2:-1]) or {None})
+            for season in _folders(parts[2:-1]) or {None}:
+                unexamined[root][season].add("原盘内容未展开")
     nfos = {}
     issues, expected = [], {}
     for path, row in sorted(rows.items()):
         parts = path.split("/")
-        if len(parts) < 3 or parts[0] not in TYPES:
+        if len(parts) < 2 or parts[0] not in TYPES:
             continue
         root = "/".join(parts[:2])
+        if row.get("hidden_media") and parts[0] != "Movies":
+            for season in _folders(parts[2:]) or {None}:
+                unexamined[root][season].add("未检查隐藏视频或目录")
+        if len(parts) == 2:
+            continue
         if row.get("nfo"):
             key = path_key(path)
             nfos[key] = row["nfo"] if key not in nfos else {"error": "multiple_nfo"}
@@ -291,7 +297,7 @@ def inspect(rows, signals, store, as_of, prior, *, excluded=()):
             scopes[root].setdefault(sig.season, set())
 
     held, occupied, pending = set(), set(), {}
-    for root in sorted(videos.keys() | scopes.keys() | discs.keys()):
+    for root in sorted(videos.keys() | scopes.keys() | unexamined.keys()):
         group, places = videos[root], scopes[root]
         work = _work(root, group, nfos, prior, store, places)
         if not work:
@@ -303,14 +309,15 @@ def inspect(rows, signals, store, as_of, prior, *, excluded=()):
         index, tables = _tables(store, work, places)
         if work["kind"] == "tv":
             held.update((ident, s) for s in skipped[root])
-            for season in sorted(discs[root], key=lambda s: -1 if s is None else s):
+            for season in sorted(unexamined[root], key=lambda s: -1 if s is None else s):
                 held.add((ident, season))
                 issues.append(
                     finding(
                         "season_unknown",
                         _location(places.get(season, ()), root),
                         proof,
-                        "原盘内容未展开，暂停缺集判断",
+                        *sorted(unexamined[root][season]),
+                        "暂停缺集判断",
                         work=ident,
                         season=season,
                     )

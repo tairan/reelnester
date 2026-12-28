@@ -2,7 +2,9 @@
 
 import os
 import re
+import selectors
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +21,9 @@ _UNSUPPORTED = (
     b"unrecognized option",
     b"option not found",
 )
+_EARLY_END = (b"file ended prematurely", b"partial file")
+_OVERLAP = max(map(len, _UNSUPPORTED + _EARLY_END))
+_BUFFER = 64 * 1024
 _UNREADABLE = (
     b"invalid data found when processing input",
     b"ebml header parsing failed",
@@ -79,6 +84,55 @@ def _compare(path, headers, expected):
         yield "wrong_resolution", f"文件名标记 {label}，实测视频尺寸 {width}×{height}"
 
 
+def _run_decoder(args, video, *, timeout):
+    """Drain both pipes concurrently, retaining a progress tail and diagnostic categories only."""
+    deadline = time.monotonic() + timeout
+    path = os.fsencode(video)
+    pending = b""
+    progress = bytearray()
+    errors = set()
+    with (
+        selectors.DefaultSelector() as pipes,
+        subprocess.Popen(
+            args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as proc,
+    ):
+        try:
+            pipes.register(proc.stdout, selectors.EVENT_READ)
+            pipes.register(proc.stderr, selectors.EVENT_READ)
+            while pipes.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                for key, _ in pipes.select(remaining):
+                    chunk = os.read(key.fd, _BUFFER)
+                    if not chunk:
+                        pipes.unregister(key.fileobj)
+                    if key.fileobj is proc.stdout:
+                        progress.extend(chunk)
+                        del progress[:-_BUFFER]
+                        continue
+
+                    # A filename or diagnostic can span reads. Defer a possible partial
+                    # path and overlap the scan by one phrase, flushing both at EOF.
+                    data = (pending + chunk).replace(path, b"")
+                    end = max(0, len(data) - len(path)) if chunk else len(data)
+                    pending = data[max(0, end - _OVERLAP) :]
+                    text = data[:end].lower()
+                    if any(tag in text for tag in _UNSUPPORTED):
+                        errors.add("decode_unavailable")
+                    elif any(tag in text for tag in _EARLY_END):
+                        errors.add("suspected_truncation")
+                    elif text.strip():
+                        errors.add("decode_error")
+            code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    return code, bytes(progress), errors
+
+
 def _decode(video, check):
     args = [
         "ffmpeg",
@@ -107,23 +161,22 @@ def _decode(video, check):
         "-",
     ]
     try:
-        result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=3600)
+        code, output, errors = _run_decoder(args, video, timeout=3600)
     except (OSError, subprocess.SubprocessError):
         return "decode_unavailable", "FFmpeg 不可用或深度解码超时"
 
     # Even with -xerror a damaged Matroska stream may produce progress=end and exit 0.
-    stderr = _diagnostic(result.stderr, video)
-    final = result.stdout.rsplit(b"progress=continue", 1)[-1]
+    final = output.rsplit(b"progress=continue", 1)[-1]
     progress = dict(line.split(b"=", 1) for line in final.splitlines() if b"=" in line)
     for key, name in ((b"frame", "frames"), (b"out_time_us", "decoded_seconds")):
         value = progress.get(key, b"").strip()
         if value.isdigit() and len(value) <= 18:
             check[name] = int(value) if key == b"frame" else round(int(value) / 1_000_000, 3)
-    if result.returncode < 0 or any(tag in stderr for tag in _UNSUPPORTED):
+    if code < 0 or "decode_unavailable" in errors:
         return "decode_unavailable", "解码进程中断或工具不支持该格式、参数或编码"
-    if b"file ended prematurely" in stderr or b"partial file" in stderr:
+    if "suspected_truncation" in errors:
         return "suspected_truncation", "FFmpeg 在解码时报告文件提前结束"
-    if result.returncode or stderr:
+    if code or errors:
         return "decode_error", "FFmpeg 报告视频或音轨解码错误"
     if check.get("frames") == 0:
         return "decode_error", "未解出任何视频帧"

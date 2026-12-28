@@ -71,10 +71,13 @@ def _variant(stem):
     return stem
 
 
-def _bonus(path):
+def _bonus(path, *, directory=False):
     parts = path.split("/")
-    if any(part.casefold() in _BONUS for part in parts[2:-1]):
+    parents = parts[2:] if directory else parts[2:-1]
+    if any(part.casefold() in _BONUS for part in parents):
         return True
+    if directory:
+        return False
     item = PurePosixPath(path)
     if len(parts) < 3 or item.suffix.casefold() not in VIDEO - {".iso"}:
         return False
@@ -204,7 +207,7 @@ def run(settings, *, as_of=None, deep=()):
     require(deep.issubset(paths), "--deep requires an exact relative path to an archived video")
     # Bonus material has its own technical checks. A trailer must never inherit
     # the feature's expected length or count towards episode coverage.
-    main = {p: row for p, row in rows.items() if not _bonus(p)}
+    main = {p: row for p, row in rows.items() if not _bonus(p, directory=row["kind"] == "dir")}
     signals = extract(main, {}, include=paths, orders=release_orders(settings))
     store = Store(True, settings.state / "cache", legacy_dir=settings.legacy_cache)
     excluded = (
@@ -233,6 +236,7 @@ def run(settings, *, as_of=None, deep=()):
             inventory.identity(row) == inventory.identity(latest["rows"][p])
             and row.get("nfo") == latest["rows"][p].get("nfo")
             and row.get("hidden") == latest["rows"][p].get("hidden")
+            and row.get("hidden_media") == latest["rows"][p].get("hidden_media")
             for p, row in data["rows"].items()
         ),
         "archive changed during audit, retry after writes stop",

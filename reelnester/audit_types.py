@@ -28,6 +28,7 @@ _ADVICE = {
 }
 
 INCOMPLETE = {
+    "unreadable",
     "date_unknown",
     "identity_unknown",
     "season_unknown",

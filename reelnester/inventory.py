@@ -15,6 +15,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from .signals import VIDEO
 from .tree import digest, norm, require, simulate
 
 
@@ -163,9 +164,18 @@ def _native(root, journal=None, *, archive_roots=()):
                 if archive_roots:
                     if folder == root and f.name not in archive_roots:
                         continue
-                    if f.name.startswith(".") or system(f.name):
-                        if not system(f.name):
-                            rows[os.path.dirname(path)]["hidden"] = True
+                    if system(f.name):
+                        continue
+                    if f.name.startswith("."):
+                        # Retain only coverage flags, never hidden names or contents.
+                        containing = rows[os.path.dirname(path)]
+                        containing["hidden"] = True
+                        if (
+                            f.is_dir(follow_symlinks=False)
+                            or f.is_symlink()
+                            or f.name.lower().endswith(tuple(VIDEO))
+                        ):
+                            containing["hidden_media"] = True
                         continue
                 info = f.stat(follow_symlinks=False)
                 if info.st_dev != base.st_dev:
@@ -228,6 +238,7 @@ def _remote(source, *, archive_roots=()):
             inspect.getsource(_metadata),
             inspect.getsource(_read_journal),
             inspect.getsource(system),
+            f"VIDEO = {sorted(VIDEO)!r}",
             inspect.getsource(_native),
             f"journal = Path({source.journal!r}).expanduser() if {bool(source.journal)!r} else None",
             f"print(json.dumps(_native(Path({source.root!r}), journal, archive_roots={archive_roots!r})))",

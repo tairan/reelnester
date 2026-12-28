@@ -302,6 +302,54 @@ class ArchiveAudit(unittest.TestCase):
         report = audit.run(self.settings, as_of=AS_OF)
         self.assertEqual(report["counts"]["missing_episode"], 5)
 
+    def test_hidden_media_prevents_gap_inference_without_reading_hidden_names(self):
+        _seed(self.state / "cache")
+        self.add(SHOW + "/tvshow.nfo", b"<tvshow><tmdbid>701</tmdbid></tvshow>")
+        (self.root / SECOND).mkdir()
+        for name, expected in (
+            (FIRST + "/.Opal.Orchard.S01E01.MKV", [2, 2]),
+            (FIRST + "/1080p/.unknown/record.nfo", [2, 2]),
+            (FIRST + "/1080p/.copy.S01E01.mp4", [2, 2]),
+            (SHOW + "/.vault/E01.mkv", []),
+        ):
+            with self.subTest(name=name):
+                hidden = self.add(name, b"<movie/>")
+                with patch("reelnester.inventory._metadata", wraps=inventory._metadata) as read_meta:
+                    report = audit.run(self.settings, as_of=AS_OF)
+                self.assertEqual(read_meta.call_count, 2)
+                self.assertEqual(
+                    [i["season"] for i in report["findings"] if i["code"] == "missing_episode"], expected
+                )
+                self.assertEqual(report["counts"].get("season_unknown"), 1)
+                self.assertTrue(report["partial"])
+                self.assertNotIn(name, json.dumps(report))
+                if hidden.parent.name.startswith("."):
+                    shutil.rmtree(hidden.parent)
+                else:
+                    hidden.unlink()
+        self.add(SHOW + "/Extras/.behind.mkv")
+        self.add(FIRST + "/花絮/.behind.mkv")
+        for name in (
+            ".keep",
+            ".nomedia",
+            ".DS_Store",
+            "@eaDir/.video.mkv",
+            "._index.mp4",
+            ".hidden.srt",
+        ):
+            self.add(FIRST + "/" + name)
+        report = audit.run(self.settings, as_of=AS_OF)
+        self.assertEqual(report["counts"].get("missing_episode"), 5)
+
+        def arrive(*args, **kwargs):
+            self.add(FIRST + "/.new.iso")
+            return [], {}
+
+        with patch("reelnester.audit_media.inspect", side_effect=arrive):
+            with self.assertRaisesRegex(ValueError, "archive changed"):
+                audit.run(self.settings, as_of=AS_OF)
+        self.assertEqual(read(self.out / "report.json"), report)
+
     def test_an_unchecked_disc_is_not_an_empty_season(self):
         _seed(self.state / "cache")
         self.add(SHOW + "/tvshow.nfo", b"<tvshow><tmdbid>701</tmdbid></tvshow>")
@@ -408,6 +456,8 @@ class ArchiveAudit(unittest.TestCase):
         with patch("reelnester.audit_identity.inspect", wraps=audit.audit_identity.inspect) as check:
             first = audit.run(applied)
             prior = check.call_args.args[-1]
+        self.assertTrue(first["partial"])
+        self.assertEqual(first["counts"], {"unreadable": 2})
         self.assertEqual(first["videos"], 2)
         self.assertEqual({m["id"] for m in prior.values()}, {901, 902})
         blocked = audit.run(applied, deep=[next(iter(prior))])
