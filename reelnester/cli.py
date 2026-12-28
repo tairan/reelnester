@@ -96,6 +96,13 @@ def parser():
             cmd.add_argument("--fingerprint", required=True, help="full fingerprint from preflight")
         if name in {"status", "resume", "rollback"}:
             cmd.add_argument("--run-id", required=name != "status", help="journal run ID")
+    meta = commands.add_parser("metadata", help="preview or export missing NFO files and posters")
+    meta.add_argument("--config", required=True, type=Path)
+    meta.add_argument("--targets", required=True, type=Path, help="local JSON folder and ID mapping")
+    source = meta.add_mutually_exclusive_group()
+    source.add_argument("--online", action="store_true", help="allow TMDB on cache miss for preview")
+    source.add_argument("--bundle", type=Path, help="read an offline metadata bundle")
+    meta.add_argument("--fingerprint", help="export an exact preview outside the library, offline")
     copy = commands.add_parser("subtitle-copy", help="export one reviewed offset as a separate SRT")
     copy.add_argument("--config", type=Path, required=True)
     copy.add_argument("--plan-id", required=True, help="full verified preview ID")
@@ -109,6 +116,10 @@ def main(argv=None):
     try:
         if command == "demo":
             result = run("all", prepare(args["state"]))
+        elif command == "metadata":
+            from . import metadata
+
+            result = metadata.command(configure(args.pop("config")), **args)
         elif command == "subtitle-copy":
             from .subtitles import export_copy
 

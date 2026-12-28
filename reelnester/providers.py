@@ -285,19 +285,22 @@ class Store:
                 raise ProviderError(source + " paused after rate limit")
             time.sleep(wait)
 
-    def _json(self, source, path, **params):
+    def _json(self, source, path, *, reader=json.load, **params):
         # All paths are assembled here or from validated IDs, never from a response URL.
         headers = {"User-Agent": "ReelNester/0.2 (personal title reconciliation)"}
         if source == "tmdb":
             headers["Authorization"] = "Bearer " + self._credential()
         url = ROOTS[source] + path + ("?" + parse.urlencode(params) if params else "")
-        req = request.Request(url, headers=headers)
+        return self._request(source, request.Request(url, headers=headers), reader)
+
+    def _request(self, source, req, reader):
+        """Share pacing, retry and redirect policy with unauthenticated image requests."""
         for attempt in range(3):
             self._gate(source)
             delay = 2 ** (attempt + 1)
             try:
                 with request.build_opener(NoRedirect).open(req, timeout=15) as response:
-                    data = json.load(response)
+                    data = reader(response)
                 if isinstance(data, dict) and (data.get("success") is False or data.get("error")):
                     raise ProviderError(source + " rejected request")
                 return data
