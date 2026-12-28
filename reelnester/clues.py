@@ -39,12 +39,17 @@ def _temporary(path):
     )
 
 
+def _release_text(value):
+    # A bracket is a field boundary whether or not it is padded with spaces.
+    return re.sub(r"[\s\[\]()（）［］【】]+", " ", path_key(value)).strip()
+
+
 def _release_stem(value):
     """Remove only complete trailing labels, keeping unknown words and bonus markers."""
-    text = path_key(value)
+    text = _release_text(value)
     while True:
-        for sep in re.finditer(r"[._\s\[(-]+", text):
-            label = text[sep.end() :].rstrip("])")
+        for sep in re.finditer(r"[._ -]+", text):
+            label = text[sep.end() :]
             if sep.start() and (arrival_groups.release_label(label) or _AUDIO.fullmatch(label)):
                 text = text[: sep.start()]
                 break
@@ -53,8 +58,14 @@ def _release_stem(value):
 
 
 def _work_name(label):
-    match = re.search(r"[ ._-]+\(?((?:19|20)\d{2})\)?$", label)
+    match = re.search(r"[ ._-]+((?:19|20)\d{2})$", label)
     return (title_key(label[: match.start()]), match[1]) if match else (title_key(label), "")
+
+
+def _technical_prefix(tail):
+    # Recognize a label in "1080p花絮" only after isolating a role token.
+    token = re.split(r"(?<=[a-z0-9])(?=[\u3400-\u9fff])", tail, maxsplit=1)[0]
+    return arrival_groups._release_tag(token)
 
 
 def _supplement(path):
@@ -67,7 +78,7 @@ def _supplement(path):
     title, year = _work_name(stem[: signals.code(stem)[2]].rstrip(" ._-"))
     names = set()
     for i, folder in enumerate(folders):
-        label = path_key(folder)
+        label = _release_text(folder)
         name, folder_year = _work_name(label)
         names.add(name)
         if name == title and name in {"extra", "bonus"} and year and folder_year and year != folder_year:
@@ -75,8 +86,8 @@ def _supplement(path):
         # A work at the standard library depth can itself be called "Bonus".
         if i == 1 and folders[0] in signals.TYPES and label == title and label in {"extra", "bonus"}:
             continue
-        role, *tail = re.split(r"[._\s\[(-]+", label, maxsplit=1)
-        if role in audit._BONUS and (not tail or arrival_groups._release_tag(tail[0])):
+        role, *tail = re.split(r"[._ -]+", label, maxsplit=1)
+        if role in audit._BONUS and (not tail or _technical_prefix(tail[0])):
             return True
     # Keep ordinary words in "Extra Time" and "The Bonus". The caller's
     # candidate catalogue is never evidence that a supplement is the feature.
@@ -88,14 +99,14 @@ def _supplement(path):
         tail = stem[match.end() :].lstrip("._ -")
         # A remaining release prefix after an optional year or episode means
         # that the rest of the suffix was not a complete sequence of labels.
-        tail, dated = re.subn(r"^\(?(?:19|20)\d{2}\)?[._ -]+", "", tail)
+        tail, dated = re.subn(r"^(?:19|20)\d{2}[._ -]+", "", tail)
         if episode := signals.SE.match(tail) or signals.EO.match(tail):
             tail = tail[episode.end() :].lstrip("._ -")
             if not tail:
                 continue
         if not match.start() and match[2] in names and (dated or episode):
             return True
-        if tail and not arrival_groups._release_tag(tail):
+        if tail and not _technical_prefix(tail):
             continue
         prefix = _release_stem(stem[: match.start()])
         return (
@@ -104,7 +115,7 @@ def _supplement(path):
             or "-" in match[1]
             or title_key(prefix) in names
             or signals.code(prefix)[1] is not None
-            or bool(re.search(r"\b(?:19|20)\d{2}\)?$", prefix))
+            or bool(re.search(r"\b(?:19|20)\d{2}$", prefix))
         )
     return False
 
