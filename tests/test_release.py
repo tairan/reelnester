@@ -24,7 +24,11 @@ class ReleaseTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        expected = release.FIXED | release.REQUIRED | {"docs/guide.md", "examples/demo.toml"}
+        expected = (
+            release.FIXED
+            | release.REQUIRED
+            | {"docs/guide.md", "examples/demo.toml", "examples/local.toml"}
+        )
         self.public = {name: b"public" for name in expected}
         self.public["pyproject.toml"] = b'[project]\nversion = "0.1.0"\nrequires-python = ">=3.11"\n'
         release.write_tree(self.root, self.public)
@@ -42,6 +46,8 @@ class ReleaseTests(unittest.TestCase):
             "docs/credentials.md",
             "docs/backup.env.md",
             "examples/secrets.toml",
+            "examples/library" + ".local.toml",
+            "examples/playback" + ".LoCaL.toml",
             "examples/.cache.toml",
             "reelnester/__pycache__/module.pyc",
             "reelnester/config.json",

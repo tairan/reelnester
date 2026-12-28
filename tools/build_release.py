@@ -33,7 +33,9 @@ FIXED = {
 }
 PATTERNS = {"reelnester": "*.py", "tests": "*.py", "docs": "*.md", "examples": "*.toml"}
 REQUIRED = {"reelnester/__init__.py", "reelnester/cli.py", "reelnester/demo.py", "tests/test_release.py"}
-PRIVATE_NAME = re.compile(r"(?:^|[._-])(?:secrets?|private|credentials?|env)(?:$|[._-])", re.I)
+PRIVATE_NAME = re.compile(
+    r"(?:^|[._-])(?:secrets?|private|credentials?|env)(?:$|[._-])|\.local\.toml\Z", re.I
+)
 # These signatures catch common mistakes. Review the exported source before publishing.
 PRIVATE_CONTENT = re.compile(
     r"/(?:Users|home|Volumes|volume(?:usb)?\d+)/|[a-z]:[\\/]+Users[\\/]"
