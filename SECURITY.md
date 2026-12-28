@@ -10,6 +10,8 @@ Use a library you are authorized to inspect and a trusted local state directory.
 
 ## Execution
 
+For [incoming deliveries](docs/arrivals.md), use separate trusted intake, state and destination directories. Stop writing the group before publishing its completion list. Only `arrivals --run` with an enabled policy can transfer files. An explicit move also requires seeding off. Hard links share writes. Keep seeded files immutable or choose copy. Keep the destination private until the entire group finishes, since an interrupted copy can leave a partial file. Use one state directory for all triggers of a given intake and destination.
+
 Use a trusted, exclusive account on a POSIX filesystem that supports hard links, directory syncing and file locks. Back up the library and stop other writers before a batch. Keep the local catalog and the journal on the execution host. Never share either store or expose the same-volume private staging area to other writers. Use `status` to check the latest run after any interruption.
 
 Review every proposed move including changes to existing versions. An execution fingerprint binds a plan to a snapshot. It does not establish authorship or authenticate other users of the same account. The journal and staging links help recover interrupted operations. A backup is still needed for media loss, storage faults or hostile changes. See [execution and recovery](docs/execution.md).

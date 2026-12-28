@@ -20,14 +20,16 @@ from tests.nas_rejections import reject_unsafe
 from tests.nas_server import HOST, ROOT, server
 
 STEM = "_Incoming/Night.Ferry.S01E01"
-PRIMARY = STEM + ".mkv"
+# Both releases and their sidecars need distinguishing tokens. The labels
+# identify the release, while the choice of primary uses measured streams.
+PRIMARY = STEM + ".1080p.mkv"
 ALTERNATE = STEM + ".720p.mkv"
 TARGET = "TV Shows/Night Ferry (2019)/Season 01/Night Ferry (2019) - S01E01"
 EXPECTED = {
     PRIMARY: ("move", TARGET),
     ALTERNATE: ("duplicate", f"_Review/Duplicates/{TARGET} [copy-c938319723]"),
 }
-CAPTIONS = {STEM + ".en.srt": PRIMARY, STEM + ".720p.en.srt": ALTERNATE}
+CAPTIONS = {STEM + ".1080p.en.srt": PRIMARY, STEM + ".720p.en.srt": ALTERNATE}
 
 
 def _seed(nas, probe):

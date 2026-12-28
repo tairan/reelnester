@@ -46,6 +46,10 @@ run = "python -m reelnester demo --state ./demo-state"
 description = "Reconcile a local library index or inspect its most recent changes"
 run = "python -m reelnester index"
 
+[tasks.arrivals]
+description = "Preview stable deliveries or run an explicitly enabled transfer policy"
+run = "python -m reelnester arrivals"
+
 [tasks.scan]
 description = "Save a recursive inventory without moving media"
 run = "python -m reelnester scan"

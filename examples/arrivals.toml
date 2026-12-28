@@ -1,0 +1,7 @@
+# Run with a separate intake config and an existing media library.
+# This path is relative to this policy file.
+target = "./library"
+stable_seconds = 60
+strategy = "auto"
+seeding = true
+enabled = false

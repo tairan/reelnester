@@ -53,6 +53,8 @@ credentials.*
 *.local.toml
 /config*.toml
 /library.toml
+/intake.toml
+/arrivals.toml
 /aliases.json
 /corrections.json
 /overrides.json

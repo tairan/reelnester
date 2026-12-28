@@ -73,8 +73,8 @@ def _node(path, info, device):
     )
 
 
-def walk(root: Path, origin: tuple[int, int]) -> Iterator[Node]:
-    """Iterate to exhaustion to validate the root and each directory on exit."""
+def walk(root: Path, origin: tuple[int, int], *, shallow: bool = False) -> Iterator[Node]:
+    """Exhaust to validate every visited directory. A shallow walk visits only root."""
     device, _ = origin
 
     def visit(name, parent, expected):
@@ -85,7 +85,7 @@ def walk(root: Path, origin: tuple[int, int]) -> Iterator[Node]:
                     path = f"{expected.path}/{entry.name}" if expected.path else entry.name
                     node = _node(path, entry.stat(follow_symlinks=False), device)
                     yield node
-                    if node.kind == "dir":
+                    if node.kind == "dir" and not shallow:
                         yield from visit(entry.name, fd, node)
             after = os.stat(name, dir_fd=parent, follow_symlinks=False)
             require(_node(expected.path, after, device) == expected, "directory changed")
