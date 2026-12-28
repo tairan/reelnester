@@ -4,13 +4,13 @@ from collections import Counter, defaultdict
 from pathlib import PurePosixPath as Path
 
 from . import disc_layout
-from .companions import resolve_companions
+from .companions import release_folder, resolve_companions
 from .discs import discover
 from .layout import component, incomplete_members, videos
 from .projection import validate
 from .quality import DUPLICATES
 from .review import checklist
-from .signals import AREA, TYPES, VIDEO, context, eligible, in_review
+from .signals import AREA, TYPES, VIDEO, eligible, in_review
 from .tree import digest, parent, path_key
 
 
@@ -211,7 +211,7 @@ def plan_library(
     if orders:
         folders = {o["folder"] for o in orders}
         for p, entry in entries.items():
-            if entry["status"] == "review" and context(p)[0] in folders and entry["target"] != p:
+            if entry["status"] == "review" and release_folder(p) in folders and entry["target"] != p:
                 entry["target"] = p
                 entry["evidence"].append("保留发行目录，原位核对顺序与附件")
     disc_dirs = disc_layout.place(groups, rows, entries, catalog, works or {}, corrections or {})

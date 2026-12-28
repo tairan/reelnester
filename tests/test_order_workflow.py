@@ -122,3 +122,68 @@ class ReleaseWorkflow(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overlap"):
             replace(self.settings, orders=self.state / "plan.json").check()
         self.assertEqual(self.files(), self.before)
+
+    def test_same_file_metadata_inside_season_never_disappears(self):
+        original = self.root / self.source
+        folder = original.parent / "Season 01"
+        folder.mkdir()
+        video = folder / original.name
+        original.rename(video)
+        nfo = video.with_suffix(".nfo")
+        original.with_suffix(".nfo").rename(nfo)
+        for xml in (
+            "<movie><title>Other Show</title><tmdbid>459</tmdbid></movie>",
+            "<tvshow><title>Other Show</title><tmdbid>459</tmdbid></tvshow>",
+            "<episodedetails/><episodedetails/>",
+        ):
+            with self.subTest(xml=xml):
+                nfo.write_text(xml)
+                result = pipeline.run("all", self.settings)
+                entries = read(self.state / "plan.json")["entries"]
+                for item in [video, nfo]:
+                    path = str(item.relative_to(self.root))
+                    self.assertEqual(entries[path]["status"], "review")
+                    self.assertEqual(entries[path]["target"], path)
+                self.assertTrue(result["verification"]["ok"])
+                self.assertIn("NFO", entries[str(video.relative_to(self.root))]["reason"])
+
+    def test_unresolved_release_keeps_nested_subtitles_and_partials(self):
+        parent = (self.root / self.pending).parent
+        for folder in (parent / "Subs", parent / "Season 01" / "Subtitles"):
+            folder.mkdir(parents=True)
+            for suffix in (".en.srt", ".partial"):
+                (folder / Path(self.pending).with_suffix(suffix).name).touch()
+        preview = pipeline.run("all", self.settings)
+        entries = read(self.state / "plan.json")["entries"]
+        self.assertTrue(preview["verification"]["ok"])
+        held = [p for p in entries if p.startswith("_Incoming/Night Ferry/") and "S01E01" in p]
+        self.assertEqual(len(held), 5)
+        for p in held:
+            self.assertEqual((entries[p]["status"], entries[p]["target"]), ("review", p))
+
+    def test_evidence_names_the_policy_and_preserves_compatible_legacy_replay(self):
+        pipeline.run("all", self.settings)
+        bundle = read(self.state / "evidence.json")
+        index = read(self.state / "index.json")
+        self.assertEqual(bundle.pop("identity_policy"), "episode-orders-1")
+        self.assertEqual(
+            pipeline._replay(index, bundle, self.settings), pipeline.calculate(index, bundle)
+        )
+        with self.assertRaisesRegex(ValueError, "identity policy"):
+            pipeline.calculate(index, dict(bundle, identity_policy="unrecognized"))
+
+    def test_subtitle_directory_keeps_filename_context_when_skipping_dvd_layer(self):
+        video = self.root / self.pending
+        for edition in ("DVD", "[DVD]"):
+            folder = video.parent / edition
+            subs = folder / "Subs"
+            subs.mkdir(parents=True)
+            (folder / video.name).touch()
+            (subs / video.with_suffix(".en.srt").name).touch()
+        preview = pipeline.run("all", self.settings)
+        self.assertTrue(preview["verification"]["ok"])
+        held = read(self.state / "review.json")["items"]
+        paths = [p for p in held if "DVD" in p]
+        self.assertEqual(len(paths), 4)
+        for p in paths:
+            self.assertEqual(held[p]["target"], p)

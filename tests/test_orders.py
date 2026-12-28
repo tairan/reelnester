@@ -7,13 +7,16 @@ from dataclasses import replace
 from reelnester.catalog import Catalog
 from reelnester.episodes import Episodes, Fit
 from reelnester.orders import check_orders
+from reelnester.planner import plan_library
 from reelnester.research import acquire
 from reelnester.resolve import resolve
 from reelnester.signals import extract
+from tests.test_planner import snapshot
 from tests.test_resolve import MemoryStore, batch, episode_list, feature
 
 FOLDER = "_Incoming/Aurora"
 PATH = FOLDER + "/Season 01/Aurora.S01E01.mkv"
+NFO = PATH[:-3] + "nfo"
 ITEM = {"from": "S01E01", "season": 2, "episode": 2, "episode_id": 2002}
 
 
@@ -40,6 +43,55 @@ class OrderTests(unittest.TestCase):
                 (71, 2): episode_list(2, [55, 41]),
             },
         )
+
+    def _ordinary_plan(self, fields, *, stream=None, sidecar=NFO, extra=()):
+        self.store.episodes[71, 1][0].update(name="渡口", en="Crossing", year="2024")
+        index = snapshot(PATH, sidecar, *extra)
+        index["rows"][sidecar]["nfo"] = dict(type="episodedetails", season=1, episode=1, **fields)
+        signals = extract(index["rows"], {PATH: stream or {}})
+        catalog = Catalog()
+        facts = acquire(signals, self.store, catalog)
+        plan, _ = plan_library(index, signals, resolve(signals, facts), catalog)
+        return plan["entries"]
+
+    def test_ordinary_episode_title_or_year_conflict_holds_video_and_nfo_together(self):
+        for fields, reason in (
+            (dict(title="Other Episode"), "标题"),
+            (dict(originaltitle="Other Episode", tmdb=1001), "标题"),
+            (dict(title="Crossing", year=2020), "年份"),
+        ):
+            with self.subTest(fields=fields):
+                entries = self._ordinary_plan(fields)
+                self.assertEqual((entries[PATH]["status"], entries[NFO]["status"]), ("review", "review"))
+                self.assertIn(reason, entries[PATH]["reason"])
+                self.assertNotIn("media", entries[PATH])
+                for detail in ("Crossing", "2024"):
+                    self.assertIn(detail, " ".join(entries[PATH]["evidence"]))
+        entries = self._ordinary_plan(dict(title="另一译名", originaltitle="Crossing", year=2024))
+        self.assertEqual(entries[NFO]["related"], PATH)
+
+    def test_only_a_unique_exact_stream_can_support_an_alternate_episode_title(self):
+        fields = dict(
+            title="彼岸",
+            stream=dict(width="1920", height="1080", codec="hevc", durationinseconds="2460"),
+        )
+        stream = dict(width=1920, height=1080, codec="hevc", seconds=2461)
+        entries = self._ordinary_plan(fields, stream=stream)
+        self.assertEqual(entries[PATH]["status"], "move")
+        self.assertEqual(entries[NFO]["related"], PATH)
+        self.assertIn("2461", " ".join(entries[NFO]["evidence"]))
+        for change, options in (
+            (dict(tmdb=1001), {}),
+            (dict(showtitle="Aurora"), {}),
+            (dict(year=2023), {}),
+            ({}, dict(stream=dict(stream, seconds=2462))),
+            ({}, dict(sidecar=NFO.replace("Aurora.S", "aurora.S"))),
+            ({}, dict(extra=(PATH[:-3] + "mp4",))),
+        ):
+            with self.subTest(change=change, options=options):
+                entries = self._ordinary_plan(dict(fields, **change), **{"stream": stream, **options})
+                self.assertEqual(entries[PATH]["status"], "review")
+                self.assertIn("分集 NFO", entries[PATH]["reason"])
 
     def test_invalid_or_ambiguous_orders_rejected_before_lookup(self):
         check_orders([])

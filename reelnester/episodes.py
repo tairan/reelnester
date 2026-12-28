@@ -4,7 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from enum import Enum, StrEnum, auto
 
-from . import orders
+from . import companions, orders
 from .catalog import title_key
 from .signals import Signal
 
@@ -55,18 +55,39 @@ def _order_proof(mapping):
     )
 
 
-def _mapped_conflict(mapping, item, nfo):
-    if mapping["episode_id"] != item["id"]:
+def _episode_conflict(sig, work, item, mapping, proof):
+    nfo = sig.ep_nfo
+    if mapping and mapping["episode_id"] != item["id"]:
         return "发行顺序表与 TMDB 分集 ID 冲突"
-    if any(k in nfo and nfo[k] != mapping[k] for k in ("season", "episode")):
+    if mapping and any(k in nfo and nfo[k] != mapping[k] for k in ("season", "episode")):
         return "分集 NFO 与映射季集号冲突"
+    if nfo.get("tmdb") and nfo["tmdb"] != item["id"]:
+        return "分集 NFO 的 TMDB 编号冲突"
     if nfo.get("year") and item.get("year") and str(nfo["year"]) != str(item["year"]):
         return "分集 NFO 年份冲突"
     titles = {title_key(nfo[k]) for k in ("title", "originaltitle") if nfo.get(k)}
     names = {title_key(item[k]) for k in ("name", "en") if item.get(k)}
-    if titles and names and titles.isdisjoint(names):
-        return "分集 NFO 标题冲突"
-    return ""
+    if not titles or not names or titles & names:
+        return ""
+    # Retain the ordinary translated-title exception only when the attachment can follow.
+    if (
+        not mapping
+        and sig.unique_sidecar
+        and not nfo.get("tmdb")
+        and not nfo.get("showtitle")
+        and all(nfo.get(k) == item[k] for k in ("season", "episode"))
+    ):
+        media = dict(
+            id=work["id"],
+            episode_id=item["id"],
+            season=item["season"],
+            episode=item["episode"],
+            stream=sig.stream,
+        )
+        if detail := companions.stream_proof(nfo, media):
+            proof.append(detail)
+            return ""
+    return "分集 NFO 标题冲突"
 
 
 class Episodes:
@@ -146,7 +167,7 @@ class Episodes:
             lines.append(_order_proof(mapping))
             season, number = mapping["season"], mapping["episode"]
         else:
-            if reason not in (Missing.CONFLICT, "分集时长不符"):
+            if reason not in (Missing.CONFLICT, "分集时长不符") and not reason.startswith("分集 NFO"):
                 return ()
             season = ref["season"] if ref else sig.season
             number = ref["episode"] if ref else sig.episode
@@ -163,11 +184,13 @@ class Episodes:
             code = f"{label} S{candidate:02}E{number:02}"
             item = self._table(work, candidate).get(number)
             if item:
-                title = item.get("name") or item.get("en")
+                titles = dict.fromkeys(item[k] for k in ("name", "en") if item.get(k))
                 runtime = item.get("runtime")
                 detail = f"分集 ID {item['id']}"
-                if title:
-                    detail += f"《{title}》"
+                if titles:
+                    detail += f"《{' / '.join(titles)}》"
+                if item.get("year"):
+                    detail += f"，分集年份 {item['year']}"
                 if runtime:
                     detail += f"，TMDB {runtime} 分钟"
             elif number > work["seasons"].get(str(candidate), 0):
@@ -207,10 +230,8 @@ class Episodes:
         if number not in table:
             return None, Missing.TABLE
         item = table[number]
-        if mapping and (why := _mapped_conflict(mapping, item, sig.ep_nfo)):
+        if why := _episode_conflict(sig, work, item, mapping, proof):
             return None, why
-        if sig.ep_nfo.get("tmdb") and sig.ep_nfo["tmdb"] != item["id"]:
-            return None, "分集 NFO 的 TMDB 编号冲突"
         if not ref and sig.competing_seasons:
             if (
                 not sig.file_names

@@ -26,6 +26,58 @@ class OrderSignals(unittest.TestCase):
         self.assertTrue(sig.blocked, sig)
         self.assertEqual(active_corrections({sig.path: sig}, {sig.path: dict(id=71)}), {})
 
+    def test_incomplete_and_padded_ranges_cannot_be_treated_as_single_episodes(self):
+        for tail in (" and 03", "-0003", "-E0003", "E", "-E", " + E"):
+            with self.subTest(tail=tail):
+                sig = signal(f"_Incoming/Night.Ferry.S01E02{tail}.mkv")
+                self.assert_blocked(sig)
+                self.assertIn("合并集号", sig.flags)
+        for tail in ("-720p", "-1080p", "-H.264", ".English", " and Eternity", "-Extended"):
+            with self.subTest(tail=tail):
+                sig = signal(f"_Incoming/Night.Ferry.S01E02{tail}.mkv")
+                self.assertEqual((sig.season, sig.episode), (1, 2))
+                self.assertFalse(sig.conflicts)
+
+    def test_special_agent_is_a_series_title(self):
+        for filename in ("S01E01", "Special.Agent.E01"):
+            with self.subTest(filename=filename):
+                sig = signal(f"_Incoming/Special Agent/Season 01/{filename}.mkv")
+                self.assertEqual((sig.titles, sig.season, sig.episode), (("Special Agent",), 1, 1))
+                self.assertFalse(sig.flags)
+
+    def test_dvd_tag_requires_a_series_and_cannot_change_a_title_or_encoding(self):
+        for suffix in (".DVD", "[DVD]", ".(dvd)", ".DVD.1080p", ".【DVD】"):
+            with self.subTest(suffix=suffix):
+                path = f"{ROOT}/Season 01/Starsail.S01E02{suffix}.mkv"
+                sig = signal(path)
+                self.assertEqual((sig.order, sig.season, sig.episode), ("dvd", 1, 2))
+                self.assertFalse(sig.flags)
+                self.assert_blocked(signal(path, orders=[dict(TABLE, order="aired")]))
+        for suffix in ("DVDRip", "DVDScr", "DVD-Rip", "DVD.Scr"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(signal(f"{ROOT}/Starsail.S01E02.{suffix}.mkv").order, "")
+        sig = signal("_Incoming/The.DVD.Club.S01E02.mkv")
+        self.assertEqual((sig.titles, sig.order), (("The DVD Club",), ""))
+        self.assertEqual(signal("_Incoming/Film.2020.DVD.mkv").order, "")
+        self.assertEqual(signal("_Incoming/Film [DVD]/Film.2020.mkv").order, "")
+        sig = signal("_Incoming/DVD/Season 01/02.mkv")
+        self.assertEqual((sig.folder, sig.order, sig.titles), ("_Incoming/DVD", "", ("DVD",)))
+
+    def test_dvd_directories_preserve_the_series_nfo_scope(self):
+        for root, tail in (
+            (ROOT, "DVD/Season 01/02"),
+            (ROOT, "Season 01/DVD/02"),
+            (ROOT, "[DVD]/Season 01/02"),
+            (ROOT, "Season 01 [DVD]/02"),
+            (ROOT + " [DVD]", "Season 01/02"),
+            (ROOT + " (DVD)", "Starsail.S01E02"),
+        ):
+            with self.subTest(root=root, tail=tail):
+                sig = signal(f"{root}/{tail}.mkv", {root + "/tvshow.nfo": dict(type="tvshow", tmdb=71)})
+                self.assertEqual((sig.folder, sig.order, sig.season, sig.episode), (root, "dvd", 1, 2))
+                self.assertEqual(sig.nfo_id, 71)
+                self.assertFalse(sig.conflicts)
+
     def test_release_order_is_not_a_title_or_a_dvd_encoding_tag(self):
         for order, marker in (
             ("dvd", "DVDOrder"),
@@ -84,6 +136,8 @@ class OrderSignals(unittest.TestCase):
         for tail in (
             "DVD.Order/Starsail.Aired.Order.S01E02",
             "Starsail.DVDOrder.ABS0123",
+            "Starsail.ABS0123.DVD",
+            "DVD/Starsail.ABS0123",
             "Starsail.ABS0123.S01E02",
             "Starsail.S01E02.Absolute.123",
             "Starsail.S01E02ABS0123",
@@ -217,3 +271,25 @@ class OrderSignals(unittest.TestCase):
         other = ROOT + "/Starsail.S01E02"
         metadata[other + ".nfo"] = dict(show, tvdb=91)
         self.assert_blocked(signal(other + ".mkv", metadata))
+
+    def test_ordinary_and_absolute_ranges_share_the_same_stop_rule(self):
+        for start in ("S01E02", "ABS0123"):
+            for suffix in (
+                " to 03",
+                "_to_03",
+                " THROUGH 03",
+                " and 0124",
+                " thru 124",
+                "-E",
+                "-E0003",
+                "-1234",
+                " and 12345",
+            ):
+                with self.subTest(start=start, suffix=suffix):
+                    sig = signal(f"{ROOT}/Starsail.{start}{suffix}.mkv")
+                    self.assert_blocked(sig)
+                    self.assertIn("合并集号", sig.flags)
+            for suffix in ("-1080p", "-720p", "-2160p", "-1080i", "-10bit", "-4K", "-To Be Continued"):
+                with self.subTest(start=start, suffix=suffix):
+                    sig = signal(f"{ROOT}/Starsail.{start}{suffix}.mkv")
+                    self.assertFalse(sig.blocked, sig)

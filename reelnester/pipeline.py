@@ -20,6 +20,8 @@ from .review import prior_targets
 from .signals import extract, in_review
 from .tree import digest, require
 
+IDENTITY_POLICY = "episode-orders-1"
+
 
 @dataclass(frozen=True)
 class Result:
@@ -45,6 +47,7 @@ def _bundle(index, streams, catalog, aliases, corrections, store, web, orders=No
     queries = [dict(key=list(k), cache=cache_name(k), error=e) for k, e in store.queries().items()]
     return dict(
         schema=1,
+        identity_policy=IDENTITY_POLICY,
         scan_id=index["scan_id"],
         catalog=catalog.export(),
         streams=streams,
@@ -131,6 +134,10 @@ def collect(index, settings: Settings, online=False, *, prior=None, inherited=No
 
 def calculate(index, bundle):
     """Compile a report from frozen data, including all unresolved items."""
+    require(
+        bundle.get("identity_policy", IDENTITY_POLICY) == IDENTITY_POLICY,
+        "unknown identity policy, use the original version or regenerate preview",
+    )
     require(index["scan_id"] == bundle["scan_id"], "evidence for a different snapshot")
     signals = extract(index["rows"], bundle["streams"], orders=bundle["facts"].get("orders", ()))
     decisions = resolve(signals, bundle["facts"])
@@ -196,13 +203,19 @@ def _replay(index, bundle, settings):
         bundle["web"],
         bundle["facts"].get("orders"),
     )
+    if "identity_policy" not in bundle:
+        # Older inputs still have to reproduce every decision and export exactly.
+        del replay["identity_policy"]
     if "content" in bundle:
         replay["content"] = bundle["content"]
     if "quality" in bundle:
         replay["quality"] = bundle["quality"]
     if "review_hints" in bundle:
         replay["review_hints"] = bundle["review_hints"]
-    require(digest(replay) == digest(bundle), "offline evidence differs from frozen acquisition")
+    require(
+        digest(replay) == digest(bundle),
+        "offline evidence differs from frozen acquisition, use the original version or run all again",
+    )
     return calculate(index, replay)
 
 
@@ -310,7 +323,8 @@ def verify(db, settings: Settings, *, live=False):
     require(bundle["streams"] == read(folder / "streams.json"), "probe report differs from evidence")
     repeat = _replay(index, bundle, settings)
     require(
-        repeat.plan == plan and repeat.review == read(folder / "review.json"), "offline replay differs"
+        repeat.plan == plan and repeat.review == read(folder / "review.json"),
+        "offline replay differs, use the original version or run all again",
     )
     require(repeat.rejections == read(folder / "rejected.json"), "rejection history differs")
     require(
