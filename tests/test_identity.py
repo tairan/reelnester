@@ -157,3 +157,24 @@ class CrossChecks(unittest.TestCase):
         self.assertIn("截断", decision.reason)
         self.assertIn("13", " ".join(decision.evidence))
         self.assertNotIn("无候选", " ".join(decision.evidence))
+
+    def test_year_after_a_movie_title_is_not_an_absolute_episode(self):
+        for suffix in (
+            "Absolute.2020",
+            "Absolute/Absolute.2020",
+            "Absolute (2020)/Absolute.2020.1080p",
+            "Absolute-2020",
+            "Absolute 2020 BluRay",
+        ):
+            with self.subTest(suffix=suffix):
+                signals = batch(f"_Incoming/{suffix}.mkv", (94,))
+                sig = next(iter(signals.values()))
+                self.assertEqual(
+                    (sig.kind, sig.titles, sig.year, sig.order), ("movie", ("Absolute",), "2020", "")
+                )
+                self.assertEqual(
+                    run(signals, MemoryStore([feature("Absolute", runtime=94)]))[0].media["id"], 1
+                )
+        for token in ("Aurora.ABS2020", "Aurora.Absolute.Order.2020", "Aurora.Absolute.123"):
+            signal = next(iter(batch(f"_Incoming/{token}.mkv", (40,)).values()))
+            self.assertEqual((signal.kind, signal.order), ("tv", "absolute"))

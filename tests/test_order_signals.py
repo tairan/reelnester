@@ -360,3 +360,24 @@ class OrderSignals(unittest.TestCase):
                 movie = signal(f"_Incoming/Starsail.2019.{dimensions}.mkv")
                 self.assertEqual((movie.year, movie.titles), ("2019", ("Starsail",)))
         self.assertEqual(signal("_Incoming/Starsail.1920.mkv").year, "1920")
+
+    def test_special_number_conflicts_survive_brackets_and_release_tags(self):
+        for text in (
+            "Special.02",
+            "特别篇02",
+            "[Special 02]",
+            "[Special].02",
+            "Special.E02",
+            "特别篇0002",
+        ):
+            for marker in ("S00E01", "S01E01", "ABS001"):
+                for suffix in ("", ".1080p", ".DVDRip", ".[1080p]", "-1920x1080"):
+                    token = f"Starsail.{marker}.{text}{suffix}"
+                    self.assert_blocked(signal(f"{ROOT}/{token}.mkv"))
+        for text in ("[Special]", "Special.[1080p]", "(Specials)", "【Special】"):
+            self.assert_blocked(signal(f"{ROOT}/Starsail.S01E01.{text}.mkv"))
+        for token in ("Special.02.1080p", "S00E02.Special.02.DVDRip", "特别篇02.[1080p]"):
+            sig = signal(f"{ROOT}/Starsail.{token}.mkv")
+            self.assertEqual((sig.season, sig.episode, sig.flags), (0, 2, ()))
+        for suffix in ("-1920x1080", "-3840x2160", "-1080×1920"):
+            self.assertFalse(signal(f"{ROOT}/Starsail.S01E02{suffix}.mkv").blocked)

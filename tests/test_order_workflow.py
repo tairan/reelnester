@@ -222,3 +222,63 @@ class ReleaseWorkflow(unittest.TestCase):
             check_hints()
         finally:
             execution.run("rollback", self.settings, run_id=receipt["run_id"])
+
+    def test_release_suffixes_do_not_admit_conflicts_to_the_library(self):
+        detail = self.state / "cache" / cache_name(("detail", "tv", 901))
+        series = read(detail)
+        series["value"]["seasons"]["0"] = 2
+        write(detail, series)
+        key = ("season", 901, 0)
+        template = read(self.state / "cache" / cache_name(("season", 901, 1)))["value"][0]
+        write(
+            self.state / "cache" / cache_name(key),
+            dict(key=key, value=[dict(template, id=903 + i, episode=i, season=0) for i in (1, 2)]),
+        )
+        # Isolate candidates so that slot collisions cannot hide an unsafe assignment.
+        (self.root / self.source).parent.rename(self.state / "other-edition")
+        for folder, code in (
+            ("A", "S00E01.Special.02.1080p"),
+            ("B", "S00E01.特别篇02.DVDRip"),
+            ("C", "S01E01.[Special]"),
+            ("D", "ABS001.Special.02"),
+            ("E", "ABS001.特别篇02.1080p"),
+        ):
+            group = f"_Incoming/{folder}/Night Ferry"
+            (self.root / group).mkdir(parents=True)
+            held = []
+            if code.startswith("ABS"):
+                self.orders.append(
+                    dict(
+                        self.orders[0],
+                        folder=group,
+                        order="absolute",
+                        episodes=[{"from": "1", "season": 1, "episode": 1, "episode_id": 903}],
+                    )
+                )
+            for ext in (".mkv", ".en.srt"):
+                p = f"{group}/Night.Ferry.{code}{ext}"
+                (self.root / p).touch()
+                held.append(p)
+            self._verify_hold(held)
+            for p in held:
+                (self.root / p).unlink()
+
+    def _verify_hold(self, held):
+        write(self.table, self.orders)
+        before = self.files()
+        preview = pipeline.run("all", self.settings)
+        self.assertTrue(preview["verification"]["ok"])
+        self.assertEqual(preview["unavailable"], 0)
+        entries = read(self.state / "plan.json")["entries"]
+        for p in held:
+            self.assertEqual(entries[p]["status"], "review", p)
+            self.assertNotIn("media", entries[p])
+            self.assertTrue(entries[p]["target"] == p or entries[p]["target"].startswith("_Review/"))
+        proof = execution.run("preflight", self.settings)
+        receipt = execution.run("apply", self.settings, fingerprint=proof["fingerprint"])
+        try:
+            after = self.files()
+            self.assertTrue(all(after[Path(entries[p]["target"])] == before[Path(p)] for p in held))
+        finally:
+            execution.run("rollback", self.settings, run_id=receipt["run_id"])
+        self.assertEqual(self.files(), before)

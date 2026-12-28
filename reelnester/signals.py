@@ -37,13 +37,16 @@ CN_SEASON = rf"第([{CHINESE}\d]+)季"
 SEASON = re.compile(r"(?i)(?<![a-z0-9])(?:Season[ ._-]*|S)(\d{1,2})(?!\d)|" + CN_SEASON)
 SPECIALS = {"特别篇", "特别集", "特別篇", "特典", "special", "specials"}
 SPECIAL = re.compile(
-    r"(?i)(?<![a-z])specials?(?=[ ._-]*(?:$|(?:ep?)?\d))|特别篇|特别集|特別篇|特典|圣诞篇|圣诞特辑"
+    r"(?i)(?<![a-z])specials?(?=[ ._-]*(?:$|[()（）【】\[\]]|(?:ep?)?\d|dvd[ ._-]*(?:rip|scr)))|特别篇|特别集|特別篇|特典|圣诞篇|圣诞特辑"
     r"|(?<![a-z0-9])(?:season[ ._-]*|s)00(?!\d)"
 )
 ORDER = re.compile(
     r"(?i)(?P<dvd>(?<![a-z0-9])dvd[ ._-]*(?:order(?![a-z])|顺序))"
     r"|(?P<aired>(?<![a-z0-9])aired[ ._-]*order(?![a-z])|首播顺序)"
-    r"|(?P<absolute>(?:(?<![a-z])abs(?:olute)?(?:[ ._-]*order(?![a-z])"
+    # A literal title on its own or followed by a release year is ambiguous.
+    # Keep it searchable. ABS2020 and Absolute Order 2020 stay explicit.
+    r"|(?P<absolute>(?:(?<![a-z])(?!^absolute(?:$|[ ._-]+(?:19\d\d|20[012]\d)(?!\d)))"
+    r"abs(?:olute)?(?:[ ._-]*order(?![a-z])"
     r"|(?=[ ._-]*(?:$|[\])】]|(?:s|ep?)?\d)))|绝对(?:集号|顺序))"
     r"(?:[ ._:：-]*(?:第|ep?)?(?P<number>\d{1,9})(?![\dpi])集?)?)"
 )
@@ -137,6 +140,7 @@ def _more_episodes(rest):
         EXTRA_EPISODE.search(rest)
         or re.match(r"(?i)EP?(?:\d|$|[ ._-])", tail)
         or join
+        and not DIMENSIONS.match(tail)
         and re.match(r"(?i)第?\d{1,9}(?!\d|[pi]|bit|k(?:$|[ ._-]))", tail)
     )
 
@@ -427,7 +431,7 @@ def _order_source(stem, directories, table, issues):
         rest = stem[marker.end() :]
         if len(absolute) > 1 or _more_episodes(rest):
             issues.append("合并集号")
-        elif code(clean)[1] is not None or _season_markers(clean)[1]:
+        elif SPECIAL.search(stem) or code(clean)[1] is not None or _season_markers(clean)[1]:
             issues.append("绝对集号与季集号冲突")
         return order, _without_order(stem[: marker.start()]), int(marker["number"])
     if order == "absolute" and re.fullmatch(r"\d{1,9}", clean):
@@ -445,7 +449,11 @@ def _parse_episode(stem, folder_season, outer_name, sidecar, issues, order, abso
     ):
         issues.append("合并集号")
     for special in SPECIAL.finditer(stem):
-        suffix = re.fullmatch(r"[ ._-]*(\d{1,3})", stem[special.end() :])
+        # A numbered special can be followed by resolution and source tags.
+        suffix = re.match(
+            r"(?i)[ ._()（）【】\[\]-]*(?:第|EP?)?0*(\d{1,3})(?!\d|[pi]|bit|k\b)",
+            stem[special.end() :],
+        )
         if season not in (None, 0) or (suffix and ep is not None and int(suffix[1]) != ep):
             issues.append("特别篇与季集号冲突")
             break
@@ -453,6 +461,8 @@ def _parse_episode(stem, folder_season, outer_name, sidecar, issues, order, abso
         cut = min(cut, special.start())
         if suffix:
             ep = int(suffix[1])
+            if _more_episodes(stem[special.end() + suffix.end() :]):
+                issues.append("合并集号")
     if sidecar:
         if sidecar.get("conflicts"):
             issues.append("分集 NFO 编号冲突")
@@ -591,7 +601,7 @@ def _extract_one(path, multi, nfos, en, stream, disc=False, table=None, unique=F
         nfo.get("tmdb"),
         nfo.get("imdb", ""),
         stream,
-        tuple(flags),
+        tuple(dict.fromkeys(flags)),
         en,
         groups[0] if groups else (),
         outer_season,
