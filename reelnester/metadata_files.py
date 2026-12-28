@@ -8,11 +8,17 @@ import tempfile
 from pathlib import Path
 
 from . import companions
-from .signals import VIDEO
+from .signals import EXTRA_EPISODE, VIDEO, _explicit_episode
 from .tree import digest, path_key, require, reserved_path
 
 NAMES = {"movie": "movie.nfo", "tvshow": "tvshow.nfo", "season": "season.nfo", "collection": "set.nfo"}
 _IMAGES = companions._IMAGES | {".bmp", ".gif", ".tif", ".tiff", ".jpe"}
+
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    require(len(pairs) == len(result), "duplicate metadata key")
+    return result
 
 
 def relative(name):
@@ -52,28 +58,46 @@ def _existing(directory, names):
     return sorted((directory / name for name in names), key=lambda p: p.name)
 
 
-def _art(stem):
-    return re.search(r"(?:^|[ ._-])(?:poster|folder|cover|front)(?:[0-9]*|[ ._-].*)$", stem) or stem in {
-        "movie",
-        "tvshow",
-        "set",
-        "collection",
-    }
+_ROLE = r"(?:poster|folder|cover|front)[0-9]*(?:[ ._-].*)?"
+_SEASON = re.compile(
+    rf"(?:^|[ ._-])(?:season[ ._-]*([0-9]{{1,3}}|specials)|s([0-9]{{1,3}}))(?:[ ._-]+{_ROLE})?$"
+)
+_ART = re.compile(rf"(?:^|[ ._-]){_ROLE}$")
 
 
-def _season(stem, number):
-    tag = r"(?:0+|specials)" if not number else rf"0*{number}"
-    return re.fullmatch(rf"season[ ._-]*{tag}(?:[ ._-](?:poster|cover|folder)(?:[ ._-].*)?)?", stem)
+def _season(stem):
+    if match := _SEASON.search(stem):
+        tag = match[1] or match[2]
+        return 0 if tag == "specials" else int(tag)
+
+
+def _episode_image(stem, episodes):
+    # Split only at a complete video stem. A title can contain "Cover" or end in "Season 1".
+    if stem in episodes:
+        return True
+    return any(
+        stem[:i].rstrip(" ._-") in episodes and re.fullmatch(_ROLE, stem[i + 1 :])
+        for i, sep in enumerate(stem)
+        if sep in " ._-"
+    )
+
+
+def _poster(stem, folder, videos):
+    return (
+        stem in videos
+        or stem == path_key(folder.name)
+        or _ART.search(stem)
+        or stem in {"movie", "tvshow", "set", "collection"}
+    )
 
 
 def _nfo(kind, directory, stem):
     # A season inherits every series-level conflict, even with no series target.
     return (
         kind == "movie"
+        or stem in {"movie", "tvshow", "set", "collection"}
         or stem == Path(NAMES[kind]).stem
         or stem == path_key(directory.name)
-        or (kind == "collection" and stem == "collection")
-        or (kind == "tvshow" and stem in {"movie", "set"})
     )
 
 
@@ -90,7 +114,6 @@ def inspect(root, item):
     fingerprint = {"directory": info.st_ino, "files": {}}
     nfos, posters, parents = [], [], []
     local = _existing(directory, os.listdir(directory))
-    video_stems = {path_key(p.stem) for p in local if p.suffix.lower() in VIDEO}
 
     def remember(path, limit):
         data = regular(path, limit)
@@ -99,30 +122,30 @@ def inspect(root, item):
         return key, data
 
     def scan(paths, parent=False):
+        videos = {path_key(p.stem) for p in paths if p.suffix.lower() in VIDEO}
+        episodes = set()
+        if kind in ("tvshow", "season"):
+            episodes = {
+                v
+                for v in videos
+                if _explicit_episode(v)
+                or EXTRA_EPISODE.search(v)
+                or re.match(r"^[0-9]{1,3}(?:$|[ ._-])", v)
+            }
         for path in paths:
             stem = path_key(path.stem)
             ext = path.suffix.lower()
-            seasonal = kind == "season" and _season(stem, number)
+            if ext in _IMAGES and episodes and _episode_image(stem, episodes):
+                continue
+            scope = _season(stem) if kind in ("season", "tvshow") else None
+            seasonal = scope is not None and scope == number
             if ext == ".nfo":
                 if parent and _nfo("tvshow", directory.parent, stem):
                     parents.append(remember(path, 1048576))
                 elif seasonal or (not parent and _nfo(kind, directory, stem)):
                     nfos.append(remember(path, 1048576))
             elif ext in _IMAGES and (
-                seasonal
-                or (
-                    not parent
-                    and (
-                        stem in video_stems
-                        or stem == path_key(directory.name)
-                        or (
-                            _art(stem)
-                            and not (
-                                kind == "tvshow" and re.match(r"season[ ._-]*(?:[0-9]+|specials)", stem)
-                            )
-                        )
-                    )
-                )
+                seasonal or (not parent and scope is None and _poster(stem, directory, videos))
             ):
                 posters.append(remember(path, 16 * 1024 * 1024)[0])
 

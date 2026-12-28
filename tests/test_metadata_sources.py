@@ -177,6 +177,18 @@ class SourcesTests(unittest.TestCase):
         for call in self.http.call_args_list[2:]:
             self.assertFalse(call.args[0].has_header("Authorization"))
 
+    def test_duplicate_identity_in_response_and_cache_is_rejected(self):
+        self.http.side_effect = lambda *a, **k: BytesIO(b'{"id":999,"id":7,"title":"Ambiguous"}')
+        with patch("reelnester.providers.time.sleep"), self.assertRaises(ProviderError):
+            self.client.record(*MOVIE)
+        self.assertFalse(self.cache.exists())
+        self.http.side_effect = [payload(id=7, title="Example")]
+        Sources(False, self.cache).record(*MOVIE)
+        (cache,) = self.cache.glob("*.json")
+        cache.write_text(cache.read_text().replace('"id": 7', '"id": 999, "id": 7'))
+        with self.assertRaises(ProviderError):
+            Sources(True, self.cache).record(*MOVIE)
+
     def test_denied_and_paused_requests_do_not_retry_or_cache(self):
         for code, headers in ((401, {}), (429, {"Retry-After": "120"})):
             client = Sources(False, self.cache)

@@ -10,7 +10,7 @@ import subprocess
 from urllib import request
 
 from .io import write_text
-from .metadata_files import regular
+from .metadata_files import regular, unique_keys
 from .providers import ProviderError, Store, _require, cache_name
 
 _MAX_RESPONSE = 4 * 1024 * 1024
@@ -156,7 +156,7 @@ def _bounded(response):
 
 def _decode(data):
     try:
-        return json.loads(data)
+        return json.loads(data, object_pairs_hook=unique_keys)
     except RecursionError:
         raise ProviderError("invalid nested metadata") from None
 

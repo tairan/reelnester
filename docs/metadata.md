@@ -56,6 +56,7 @@ mise run metadata -- --config library.toml --targets targets.json --bundle sourc
 ## 保护与故障处理
 
 - `locked` 可指定 `title`、`originaltitle`、`year`、`plot`、`poster`。非空字段、XML 字段属性 `locked="true"`、整份 `lockdata=true` 和自定义图片优先。保留空白锁。既有 NFO 不能核实类型、编号或季号时连海报一起暂停。同一份 NFO 被多个目录同时认领时，请先核对目标，消除重叠后再预览。已有海报兼查 TBN 等其他扩展名、片名后缀和父目录的季海报。
+- 根节点和直属 `art` 中的 `poster` 或海报类 `thumb` 自定义引用和空值锁都受保护。只看属性和文字，不访问引用。父剧图片有明确季号时只影响对应季，季号不明的季图暂停补图。单集同名图片、演员缩略图和横幅不占季海报位置。
 - 资料包为 `version=1` 的 JSON，最多 32 MiB。字段及 Base64 图片示例见样例的 `source.json`。NFO 限 1 MiB，来源 JPEG 限 4 MiB，本地既有图片核验限 16 MiB。拒绝软链接目标、路径冲突、重复键和校验失败的图片。仅在可信状态目录中逐条运行，期间停止其他写入。
 - 在线路径复用 [TMDB 鉴权](usage.md#在线检索)、连接限流及失败重试。只请求列出的编号与语言，海报按 [TMDB 图片规则](https://developer.themoviedb.org/docs/image-basics) 使用固定 w500 地址，图片请求不带令牌。无凭据或 HTTP 401 直接停止。HTTP 429、服务端错误和短时传输错误最多尝试 3 次。服务端要求等待超过 60 秒时停止，请稍后重试。已成功的资料在专用缓存中复用，旧识别缓存不变。需要重新取数时用新的私有状态目录。
 - 合成测试在传输层模拟响应，未调用真实 TMDB、SSH 或媒体服务器。所有缓存、路径、预览和资料包均按私有数据处理。

@@ -55,7 +55,7 @@ def _fields(entry):
 
 
 def _file(label, item):
-    paths = [*item["existing"], *([item["target"]] if "target" in item else [])]
+    paths = [*item["existing"], *item.get("nfo", {}), *([item["target"]] if "target" in item else [])]
     return f"<p>{label} · <strong>{_ACTIONS[item['action']]}</strong>　{escape(' · '.join(paths))}</p>"
 
 

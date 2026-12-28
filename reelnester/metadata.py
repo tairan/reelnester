@@ -22,13 +22,10 @@ def _json(data):
 
 
 def _load(path, keys, limit):
-    def mapping(pairs):
-        result = dict(pairs)
-        require(len(pairs) == len(result), "duplicate metadata key")
-        return result
-
     try:
-        value = json.loads(files.regular(path, limit).decode("utf-8"), object_pairs_hook=mapping)
+        value = json.loads(
+            files.regular(path, limit).decode("utf-8"), object_pairs_hook=files.unique_keys
+        )
     except RecursionError:
         raise ValueError("deeply nested metadata document") from None
     require(isinstance(value, dict) and set(value) == keys, "invalid metadata document")
@@ -200,6 +197,7 @@ def _plan(item, records, preferred, snapshot, images, output):
         "identity_source": _credit(records[0], preferred),
         "members": records[0]["members"],
     }
+    protection = set()
     try:
         require(len(nfos) <= 1 and len(parents) <= 1, "ambiguous NFO scope")
         if parents:
@@ -213,6 +211,11 @@ def _plan(item, records, preferred, snapshot, images, output):
             [k for k in locked if k != "poster"],
             nfos[0][1] if nfos else None,
         )
+        for paths, inherited in ((nfos, False), (parents, True)):
+            for path, data in paths:
+                for node, action in metadata_xml.artwork(data, season, inherited=inherited):
+                    protection.add(action)
+                    poster.setdefault("nfo", {})[path + "#" + node] = action
     except ValueError as exc:
         entry["conflict"] = str(exc)
         return entry
@@ -225,9 +228,11 @@ def _plan(item, records, preferred, snapshot, images, output):
             name = f"deploy/{directory}/{files.NAMES[kind]}"
             nfo.update(action="add", target=name)
         output[name] = xml
-    if "poster" in locked or changes.get("lockdata", {}).get("action") == "locked":
+    if "poster" in locked or "locked" in protection or "lockdata" in changes:
         poster["action"] = "locked"
-    elif posters:
+    elif "hold" in protection:
+        poster["action"] = "hold"
+    elif posters or "keep" in protection:
         poster["action"] = "keep"
     elif art:
         name = f"deploy/{directory}/poster.jpg"

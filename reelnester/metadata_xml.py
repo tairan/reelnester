@@ -95,6 +95,39 @@ def _flag(value):
     return value in ("1", "true")
 
 
+def _locked(root):
+    return _flag(root.get("lockdata", "false")) or any(_flag(_text(n)) for n in root.findall("lockdata"))
+
+
+def artwork(data, season, *, inherited=False):
+    """Return evidence of an existing poster, never follow an NFO reference."""
+    root = _parse(data)
+    locked = _locked(root)
+    for prefix in ("", "art/"):
+        for role in ("poster", "thumb"):
+            for index, node in enumerate(root.findall(prefix + role), 1):
+                name = f"{prefix}{role}[{index}]"
+                if node.get("aspect", "").strip().lower() not in ("", "poster"):
+                    continue
+                marker = node.get("season")
+                if marker is not None or node.get("type", "").strip().lower() == "season":
+                    if season is None:
+                        continue
+                    if not re.fullmatch("[0-9]{1,3}", (marker or "").strip()):
+                        yield name, "hold"
+                        continue
+                    if int(marker) != season:
+                        continue
+                elif inherited:
+                    continue
+                if locked or _flag(node.get("locked", "false")):
+                    yield name, "locked"
+                elif (node.text or "").strip() or any(
+                    node.get(attr, "").strip() for attr in ("src", "url", "preview")
+                ):
+                    yield name, "keep"
+
+
 def _change(before, proposed, locked):
     if locked:
         action = "locked"
@@ -126,9 +159,7 @@ def render(kind, ident, season, fields, members, locked, existing):
         root = _parse(existing)
         _check_identity(root, kind, ident, season)
 
-    whole = _flag(root.get("lockdata", "false")) or any(
-        _flag(_text(n)) for n in root.findall("lockdata")
-    )
+    whole = _locked(root)
     changes = {"id": _change("" if new else str(ident), str(ident), whole)}
     if kind == "season":
         changes["season"] = _change("" if new else str(season), str(season), whole)

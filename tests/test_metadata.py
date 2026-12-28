@@ -223,6 +223,122 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(entries[directory]["poster"]["action"], "hold")
         self.assertEqual(entries[ZERO]["nfo"]["action"], "add")
 
+    def test_foreign_work_nfo_names_block_even_if_not_the_destination_name(self):
+        for folder, names in (
+            (ONE, ("tvshow", "movie", "set", "collection")),
+            (SET, ("tvshow", "movie")),
+            (SHOW, ("collection", "set", "movie")),
+        ):
+            for name in names:
+                path = self.root / folder / (name + ".nfo")
+                tag = name if name != "collection" else "set"
+                path.write_text(f"<{tag}><tmdbid>777</tmdbid></{tag}>")
+                with self.subTest(folder=folder, name=name):
+                    item = self.items()[folder]
+                    self.assertEqual(item["nfo"]["action"], "hold")
+                    self.assertEqual(item["poster"]["action"], "hold")
+                path.unlink()
+        (self.root / ONE / "Glass Tide S01E01.nfo").write_text("<episodedetails/>")
+        self.assertEqual(self.items()[ONE]["nfo"]["action"], "add")
+
+    def test_embedded_artwork_is_held_without_reading_its_reference(self):
+        path = self.root / MOVIE / "movie.nfo"
+        for tag, action in (
+            ('<poster locked="true"/>', "locked"),
+            ('<thumb aspect="poster" locked="true"/>', "locked"),
+            ('<thumb aspect="poster">art/custom.jpg</thumb>', "keep"),
+            ("<art><poster>art/favorite.png</poster></art>", "keep"),
+            ('<thumb aspect="fanart">art/back.jpg</thumb>', "unavailable"),
+            ("<actor><thumb>cast.jpg</thumb></actor>", "unavailable"),
+        ):
+            path.write_text(f"<movie><tmdbid>301</tmdbid>{tag}</movie>")
+            with self.subTest(tag=tag):
+                self.assertEqual(self.items()[MOVIE]["poster"]["action"], action)
+
+    def test_distinguish_season_art_from_show_and_episode_art(self):
+        for name, owner in (
+            ("Glass Tide (2022)-season01-poster.jpg", ONE),
+            ("Glass Tide (2022)-season-specials-poster.tbn", ZERO),
+            ("Glass Tide (2022).Season.01-poster.webp", ONE),
+            ("Season01-front.png", ONE),
+            ("season01-poster2.jpg", ONE),
+            ("season01-cover.zh.jpg", ONE),
+            ("season01-fanart.jpg", None),
+        ):
+            path = self.root / SHOW / name
+            path.write_bytes(b"kept")
+            items = self.items()
+            with self.subTest(name=name):
+                for folder in (SHOW, ZERO, ONE):
+                    expected = "keep" if folder == owner else "unavailable"
+                    self.assertEqual(items[folder]["poster"]["action"], expected)
+            path.unlink()
+        video = self.root / ONE / "Glass Tide (2022) - S01E01.mkv"
+        video.touch()
+        for ext in (".jpg", ".tbn", "-poster.webp", "-thumb.jpg"):
+            image = video.with_name(video.stem + ext)
+            image.write_bytes(b"episode art")
+            with self.subTest(image=image.name):
+                self.assertEqual(self.items()[ONE]["poster"]["action"], "unavailable")
+            image.unlink()
+
+    def test_match_the_video_before_interpreting_art_or_season_words_in_the_episode_title(self):
+        for directory in (SHOW, ONE):
+            for stem in (
+                "01",
+                "Rain 1x02",
+                "Rain S01E02 - Cover Me",
+                "Rain S01E03 - Season 1",
+                "02. Front Door",
+            ):
+                video = self.root / directory / (stem + ".mkv")
+                video.touch()
+                for ext in (".jpg", "-poster.jpg", "-poster-zh.tbn"):
+                    with self.subTest(directory=directory, stem=stem, suffix=ext):
+                        image = video.with_name(stem + ext)
+                        image.touch()
+                        try:
+                            items = self.items()
+                            for folder in (SHOW, ONE):
+                                self.assertEqual(items[folder]["poster"]["action"], "unavailable")
+                        finally:
+                            image.unlink()
+                video.unlink()
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "JPEG decode needs ffmpeg")
+    def test_series_nfo_art_is_scoped_to_one_owner_even_with_real_posters(self):
+        library = sample(self.base.parent / "images")
+        self.bundle = library.parent / "source.json"
+        parent = self.root / SHOW / "tvshow.nfo"
+        for xml, expected in (
+            ('<thumb type="season" season="0" aspect="poster">x</thumb>', ("add", "keep", "add")),
+            ('<art><poster season="01" locked="true"/></art>', ("add", "add", "locked")),
+            ('<art><poster preview="preview.jpg"/></art>', ("keep", "add", "add")),
+            ('<thumb src="custom.png"/>', ("keep", "add", "add")),
+            ('<thumb locked="1"/><poster>custom.png</poster>', ("locked", "add", "add")),
+            ('<poster>custom.png</poster><thumb locked="1"/>', ("locked", "add", "add")),
+            ('<thumb aspect="banner">x</thumb>', ("add", "add", "add")),
+            ("<actor><thumb>person.jpg</thumb></actor>", ("add", "add", "add")),
+            (
+                '<art><thumb type=" Season " aspect="poster" locked="true"/></art>',
+                ("add", "hold", "hold"),
+            ),
+            ('<thumb type="season">x</thumb>', ("add", "hold", "hold")),
+            ('<thumb season="?">x</thumb>', ("add", "hold", "hold")),
+        ):
+            parent.write_text(f"<tvshow><tmdbid>302</tmdbid>{xml}</tvshow>")
+            with self.subTest(xml=xml):
+                items = self.items()
+                self.assertEqual(
+                    tuple(items[p]["poster"]["action"] for p in (SHOW, ZERO, ONE)), expected
+                )
+                result = self.invoke(self.invoke()["fingerprint"])
+                for folder, state in zip((SHOW, ZERO, ONE), expected, strict=True):
+                    self.assertEqual(
+                        (Path(result["package"]) / "deploy" / folder / "poster.jpg").exists(),
+                        state == "add",
+                    )
+
     def test_explicit_locks_and_escaping(self):
         targets = read(self.targets)
         targets["items"][0]["locked"] = ["plot", "poster"]
