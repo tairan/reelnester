@@ -427,6 +427,7 @@ def projection_checks(result, bundle, settings):
 
 def published(db, folder):
     plan = read(folder / "plan.json")
+    require(isinstance(plan, dict) and isinstance(plan.get("plan_id"), str), "invalid published plan")
     require(plan == repository.load_plan(db, plan["plan_id"]), "published plan differs from catalog")
     index = inventory.load(db, plan["scan_id"])
     _, bundle = repository.evidence(db, index["scan_id"], plan["evidence_id"])
