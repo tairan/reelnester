@@ -15,6 +15,7 @@ _OUTPUTS = (
     "health",
     "picture",
     "remux",
+    "clues",
     "subtitle-copies",
     "metadata",
     "policy",

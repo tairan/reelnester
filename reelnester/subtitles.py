@@ -91,21 +91,27 @@ def _copy_source(path):
     return path.casefold().startswith("_incoming/") or in_review(path)
 
 
-def _measure(root, path, row, source, video, tracks, *, native):
-    """The second return value is ephemeral, never stored in plans, HTML or SQLite."""
+def language_evidence(path, source):
+    """Separate track language evidence from a suffix shared with the video."""
     tags = companions.subtitle_tags(path, source["suffix"])
     labels = companions.languages(tags)
     if len(labels) == 1:
         # Preserve multi-language ambiguity. Never promote a shared video
         # label to evidence for a single-language timing adjustment.
         labels = companions.languages(companions.subtitle_tags(path, source["language_suffix"]))
+    return tags, sorted(labels)
+
+
+def _measure(root, path, row, source, video, tracks, *, native):
+    """The second return value is ephemeral, never stored in plans, HTML or SQLite."""
+    tags, labels = language_evidence(path, source)
     roles = set(re.split(r"[ ._&+-]", tags.casefold()))
     ext = PurePosixPath(path).suffix.casefold()
     record = dict(
         source,
         fingerprint=fingerprint(row),
         tags=tags,
-        languages=sorted(labels),
+        languages=labels,
         forced="forced" in roles,
         sdh=bool({"sdh", "cc"} & roles),
         default="default" in roles,

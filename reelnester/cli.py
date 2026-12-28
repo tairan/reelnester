@@ -170,6 +170,15 @@ def parser():
     source.add_argument("--online", action="store_true", help="allow TMDB on cache miss for preview")
     source.add_argument("--bundle", type=Path, help="read an offline metadata bundle")
     meta.add_argument("--fingerprint", help="export an exact preview outside the library, offline")
+    clues = commands.add_parser("clues", help="inspect local title clues for selected review items")
+    clues.add_argument("--config", required=True, type=Path)
+    clue_action = clues.add_mutually_exclusive_group(required=True)
+    clue_action.add_argument(
+        "--targets", type=Path, help="local work catalog and explicit source choices"
+    )
+    clue_action.add_argument("--replay", metavar="ID", help="rebuild candidates from frozen evidence")
+    clues.add_argument("--ocr-data", type=Path, help="directory of installed Tesseract traineddata")
+    clues.add_argument("--ocr-lang", help="Tesseract language codes, e.g. chi_sim+eng")
     remix = commands.add_parser("remux", help="compare tracks or export a separately verified MKV")
     remix.add_argument("--config", required=True, type=Path)
     action = remix.add_mutually_exclusive_group(required=True)
@@ -229,6 +238,14 @@ def main(argv=None):
             from . import metadata
 
             result = metadata.command(configure(args.pop("config")), **args)
+        elif command == "clues":
+            from . import clues
+
+            path = args.pop("config")
+            settings = (
+                index_settings(path, changes=True) if args["replay"] is not None else configure(path)
+            )
+            result = clues.command(settings, **args)
         elif command == "remux":
             from . import remux
 

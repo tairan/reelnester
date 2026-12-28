@@ -6,7 +6,7 @@
 
 ## 离线试用
 
-macOS 或 Linux，Python 3.11 及以上。运行时仅依赖 Python 标准库。源码仓库用 [mise](https://mise.jdx.dev/) 固定 Python、uv、Ruff、FFmpeg（含 ffprobe）和可选 SOPS 的版本。检查 `mise.toml` 后运行以下命令。
+macOS 或 Linux，Python 3.11 及以上。基础流程仅依赖 Python 标准库。[本地片名线索](docs/clues.md)可选装 OCR 和语音引擎。源码仓库用 [mise](https://mise.jdx.dev/) 固定 Python、uv、Ruff、FFmpeg（含 ffprobe）和可选 SOPS 的版本。检查 `mise.toml` 后运行以下命令。
 
 ```sh
 mise trust ./mise.toml
@@ -63,6 +63,7 @@ mise run preview -- --config ./library.toml --online
 | [按作品回测选版和命名规则](docs/policy.md) | `mise run policy -- --config library.toml --rules rules.toml`，打开返回的离线对比页 |
 | [比较实际画质和设备限制](docs/picture.md) | 本地预览开启 `best_version` 和 `compare_content` 后，运行 `mise run picture -- --config library.toml` |
 | [从另一版追加音轨和内封字幕](docs/remux.md) | `mise run remux -- --config library.toml --donor 相对路径.mkv` 列出轨道，确认指纹后生成独立 MKV |
+| [从待复核视频提取片名线索](docs/clues.md) | `mise run clues -- --config library.toml --targets targets.json`，按需选取本地字幕、画面或英语语音 |
 | 分步准备清单 | `mise run scan`、`mise run fetch`、`mise run dry-run`、`mise run verify` |
 | [审计已有归档](docs/audit.md) | `mise run audit -- --config ./library.toml`，打开状态目录中的 `audit/review.txt` |
 | [查看健康趋势和升级清单](docs/health.md) | `mise run health -- --config ./library.toml`，打开返回的离线页面。加 `--redact` 导出汇总统计 |

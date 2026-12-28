@@ -121,6 +121,29 @@ def _empty(status, reason):
     return dict(status=status, reason=reason, duration_ms=0, tracks=[]), {}
 
 
+def read_stream(video, index, *, budget=_MAX_BYTES, timeout=30):
+    """Read one explicitly selected text track, never an implicit set of streams."""
+    args = [
+        "ffmpeg",
+        "-nostdin",
+        "-xerror",
+        *_INPUT,
+        "-i",
+        str(video),
+        "-map",
+        f"0:{index}",
+        "-vn",
+        "-an",
+        "-dn",
+        "-c:s",
+        "srt",
+        "-f",
+        "srt",
+        "pipe:1",
+    ]
+    return _capture(args, limit=min(_MAX_BYTES, budget), timeout=timeout)
+
+
 def inspect_video(root: Path, path: str, row: dict, *, native: bool, read_cues=True):
     """Return a metadata-only observation and separate transient cues keyed by stream index."""
     if root is None:
@@ -162,28 +185,10 @@ def inspect_video(root: Path, path: str, row: dict, *, native: bool, read_cues=T
     cues = {}
     for track in text:
         index = track["index"]
-        args = [
-            "ffmpeg",
-            "-nostdin",
-            "-xerror",
-            *_INPUT,
-            "-i",
-            str(video),
-            "-map",
-            f"0:{index}",
-            "-vn",
-            "-an",
-            "-dn",
-            "-c:s",
-            "srt",
-            "-f",
-            "srt",
-            "pipe:1",
-        ]
         try:
             remaining = deadline - time.monotonic()
             require(remaining > 0 and budget > 0, "subtitle extraction limit")
-            data = _capture(args, limit=min(_MAX_BYTES, budget), timeout=remaining)
+            data = read_stream(video, index, budget=budget, timeout=remaining)
         except (OSError, subprocess.SubprocessError, ValueError):
             info.update(status="unavailable", reason="字幕提取失败、超时或超出读取上限")
             return (info, {}) if unchanged() else changed
