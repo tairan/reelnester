@@ -154,7 +154,7 @@ def _empty(status, reason):
     return dict(status=status, reason=reason, duration_ms=0, tracks=[]), {}
 
 
-def inspect_video(root: Path, path: str, row: dict, *, native: bool):
+def inspect_video(root: Path, path: str, row: dict, *, native: bool, read_cues=True):
     """Return a metadata-only observation and separate transient cues keyed by stream index."""
     if root is None:
         return _empty("unavailable", "没有本地视频或镜像")
@@ -180,6 +180,10 @@ def inspect_video(root: Path, path: str, row: dict, *, native: bool):
     if not unchanged():
         return changed
     text = [track for track in info["tracks"] if track["codec"] in _TEXT]
+    if not read_cues:
+        for track in text:
+            track.update(status="metadata", reason="没有可关联的外挂文字字幕，仅记录轨道信息")
+        return info, {}
     if info["status"] != "ok" or not text:
         return info, {}
     if len(text) > 32:

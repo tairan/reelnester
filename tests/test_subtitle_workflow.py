@@ -17,6 +17,7 @@ from reelnester.cli import main
 from reelnester.config import configure
 from reelnester.io import read, write
 from reelnester.providers import cache_name
+from tests import test_subtitle_media as samples
 from tests.test_subtitle_media import STARTS, dialogue
 
 VIDEO = "_Incoming/Night.Ferry.S01E01.mkv"
@@ -123,6 +124,48 @@ class Policy(unittest.TestCase):
             entries = read(Path(tmp) / "plan.json")["entries"]
             for path in (ORIGINAL, marker):
                 self.assertEqual((entries[path]["status"], entries[path]["target"]), ("review", path))
+
+    def test_only_videos_with_bound_text_subtitles_extract_dialogue(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "_Incoming").mkdir()
+        rows, headers, extracted = {}, [], []
+        for name in (
+            "Bare.mkv",
+            "Graphical.mkv",
+            "Graphical.idx",
+            "Graphical.sub",
+            "Orphan.en.srt",
+            "Bound.mkv",
+            "Bound.en.SRT",
+            "Bound.English.srt",
+            "Ambiguous.mkv",
+            "Ambiguous.mp4",
+            "Ambiguous.en.srt",
+        ):
+            path = "_Incoming/" + name
+            (root / path).write_bytes(dialogue() if name.lower().endswith(".srt") else b"fixture")
+            rows[path] = dict(samples.record(root / path), change="new")
+
+        def capture(args, **options):
+            if args[0] == "ffprobe":
+                headers.append(Path(args[-1]).name)
+                return samples.header(samples.VIDEO, dict(samples.TEXT, tags={"language": "eng"}))
+            self.assertEqual(args[0], "ffmpeg")
+            extracted.append(Path(args[args.index("-i") + 1]).name)
+            return dialogue()
+
+        with patch("reelnester.subtitle_media._capture", side_effect=capture):
+            result = subtitles.collect(dict(rows=rows), root, native=True, decisions={})
+        self.assertCountEqual(
+            headers, ["Bare.mkv", "Graphical.mkv", "Bound.mkv", "Ambiguous.mkv", "Ambiguous.mp4"]
+        )
+        self.assertEqual(extracted, ["Bound.mkv"])
+        for path, info in result["videos"].items():
+            track = info["tracks"][0]
+            self.assertEqual(track["language"], "eng")
+            self.assertEqual(track["status"], "text" if path == "_Incoming/Bound.mkv" else "metadata")
+        self.assertEqual(result["external"]["_Incoming/Bound.en.SRT"]["status"], "aligned")
+        self.assertEqual(result["external"]["_Incoming/Orphan.en.srt"]["status"], "unbound")
 
     def test_ambiguous_tracks_roles_translations_and_bounds(self):
         _, cues = subtitle_text.parse(dialogue(), ".srt")

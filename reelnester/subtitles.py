@@ -13,6 +13,7 @@ from .signals import TYPES, VIDEO, in_review
 from .tree import digest, require, reserved_path
 
 _POLICY = "subtitle-timing-2"
+_TEXT_FORMATS = {".srt", ".ass", ".ssa", ".vtt"}
 _BLOCK = {
     "unbound",
     "unpaired",
@@ -115,7 +116,7 @@ def _measure(root, path, row, source, video, tracks, *, native):
         return dict(record, status="unbound"), None
     if video and video["status"] == "changed":
         return dict(record, status="changed", reason="候选视频与快照不一致，需重新扫描"), None
-    if ext not in {".srt", ".ass", ".ssa", ".vtt"}:
+    if ext not in _TEXT_FORMATS:
         return dict(record, status="unsupported", reason="图形或其他字幕格式，仅检查配对与归属"), None
     try:
         data = subtitle_media.read_external(root, path, row, native=native)
@@ -179,7 +180,8 @@ def collect(index, root: Path, *, native, decisions):
             or path in incomplete
         ):
             continue
-        info, tracks = subtitle_media.inspect_video(root, path, row, native=native)
+        read_cues = any(PurePosixPath(p).suffix.lower() in _TEXT_FORMATS for p in by_video.get(path, ()))
+        info, tracks = subtitle_media.inspect_video(root, path, row, native=native, read_cues=read_cues)
         videos[path] = dict(info, fingerprint=fingerprint(row))
         measure(path, info, tracks)
         del tracks
