@@ -148,10 +148,18 @@ class Transfer(unittest.TestCase):
         self.job["copy_read_gid"] = self.target.stat().st_gid
         for item in self.job["items"]:
             item["dst"] = "_Review/Duplicates/" + item["dst"]
-        self.run_job()
+        mask = os.umask(0o002)
+        try:
+            self.run_job()
+        finally:
+            os.umask(mask)
         for item in self.job["items"]:
             path = self.target / item["dst"]
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            for parent in path.parents:
+                if parent == self.target:
+                    break
+                self.assertEqual(parent.stat().st_mode & 0o777, 0o700)
 
     def test_auto_falls_back_only_for_unsupported_links(self):
         self.job.update(strategy="auto")

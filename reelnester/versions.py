@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 
 from .catalog import title_key, work_titles
 from .signals import ORDER, SPECIAL, code
+from .tree import norm
 
 EDITS = {"Extended", "Director Cut", "Uncut", "NC-17", "Theatrical", "Final Cut"}
 VERSION_MARKERS = (
@@ -41,6 +42,8 @@ def _without_titles(text, titles, year=""):
     """Match each spelling once. Keep subsequent release tags, even if they repeat a title."""
     if not titles:
         return text
+    # Match the same NFC spellings as intake, without rewriting a source path.
+    original, text = text, norm(text)
     # A change of script can separate two titles without whitespace.
     words = list(re.finditer(r"[A-Za-z0-9]+|[^\W_A-Za-z0-9]+", text))
     limit = max(map(len, titles))
@@ -66,7 +69,7 @@ def _without_titles(text, titles, year=""):
             parts.append(text[offset : first.start()])
             name, offset = match
             titles.remove(name)
-    return " ".join([*parts, text[offset:]])
+    return " ".join([*parts, text[offset:]]) if parts else original
 
 
 def release_text(stem, media):

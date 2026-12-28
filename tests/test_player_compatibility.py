@@ -91,6 +91,28 @@ class MovieSubtitles(unittest.TestCase):
         (decision,) = run(batch(plain, (95,)), MemoryStore([work]), aliases=aliases)
         self.assertEqual(edition(plain, decision.media), "uncut")
 
+    def test_composed_and_decomposed_titles_preserve_source_paths_and_caption_ownership(self):
+        movie = dict(FEATURE, name="月上花园", original="Uncut Café")
+        alias = dict(FEATURE, source_titles=["Uncut Café"])
+        episode = dict(SPECIAL, name="Night Ferry", episode_name="Uncut Café")
+        for prefix, media in (("月上花园.", movie), ("", alias), ("Night.Ferry.S00E02.", episode)):
+            for spelling in ("Café", "Cafe\u0301"):
+                year = "" if media is episode else ".2020"
+                stem = f"_Incoming/{prefix}Uncut.{spelling}{year}"
+                plain, cut, sub = (stem + s for s in (".mkv", ".Uncut.mkv", ".Uncut.en.srt"))
+                with self.subTest(stem=stem):
+                    result = compile_plan(
+                        snapshot(plain, cut, sub),
+                        "jellyfin-v1",
+                        {plain: media, cut: media},
+                        probes={plain: probe(1280), cut: probe()},
+                        best=True,
+                    )
+                    self.assertFalse(result["selections"])
+                    for path in (plain, cut, sub):
+                        self.assertEqual(result["entries"][path]["status"], "move")
+                    self.assertEqual(result["entries"][sub]["related"], cut)
+
     def test_numbering_schemes_equally_protect_verified_episode_titles(self):
         media = dict(SPECIAL, name="Night Ferry", episode_name="月上花园", episode_en="Uncut Garden")
         for number in ("S01E01", "ABS01", "第一季01", "第1集", "Special.01"):

@@ -125,7 +125,9 @@ def _parent(job, item, key, *, create=False, preview=False):
                 yield None, None
                 return
             if not aliases and create:
-                os.mkdir(part, 0o700 if gid is not None else 0o777, dir_fd=folder)
+                # Start private also for review trees. Only library directories
+                # with a verified group may be opened to the reader below.
+                os.mkdir(part, 0o700 if "copy_read_gid" in job else 0o777, dir_fd=folder)
                 os.fsync(folder)
             child = os.open(part, _DIRECTORY, dir_fd=folder)
             os.close(folder)
